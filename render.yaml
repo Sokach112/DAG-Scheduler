@@ -53,4 +53,4 @@ services:
         sync: false
       - key: DAG_OIDC_REDIRECT_URI
         sync: false
-    startCommand: alembic upgrade head && uvicorn api.app:app --host 0.0.0.0 --port $PORT --workers 1
+    startCommand: export DAG_SKIP_INIT_DB=1; python scripts/migrate_render.py && uvicorn api.app:app --host 0.0.0.0 --port $PORT --workers 1

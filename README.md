@@ -540,8 +540,13 @@ The repository includes `render.yaml`, which creates:
 The service start command runs migrations before the API:
 
 ```bash
-alembic upgrade head && uvicorn api.app:app --host 0.0.0.0 --port $PORT --workers 1
+export DAG_SKIP_INIT_DB=1; python scripts/migrate_render.py && uvicorn api.app:app --host 0.0.0.0 --port $PORT --workers 1
 ```
+
+`scripts/migrate_render.py` handles both a fresh database and a database that
+was partially initialized by an earlier failed deploy. If current tables exist
+without an `alembic_version` row, it stamps the baseline; if the schema is older
+than the baseline, it fails with instructions instead of silently corrupting it.
 
 The blueprint is configured for the frontend at:
 

@@ -10,7 +10,7 @@ import uuid
 import datetime as dt
 from zoneinfo import ZoneInfo
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from typing import Any, Dict, List, Optional
 
 from dag_scheduler import (
@@ -390,7 +390,7 @@ def update_project(project: Project, expected_version: int
             )
         )
         result = session.execute(stmt)
-        if result.rowcount == 0:
+        if int(getattr(result, "rowcount", 0)) == 0:
             session.rollback()
             return None
         session.commit()
@@ -398,7 +398,7 @@ def update_project(project: Project, expected_version: int
         return _row_to_project(row) if row else None
 
 
-def _snapshot_timezone(snapshot: Dict) -> datetime.tzinfo:
+def _snapshot_timezone(snapshot: Dict) -> tzinfo:
     mode = snapshot.get("timezone_mode", "iana")
     if mode == "fixed":
         return dt.timezone(dt.timedelta(
@@ -406,6 +406,7 @@ def _snapshot_timezone(snapshot: Dict) -> datetime.tzinfo:
     try:
         return ZoneInfo(snapshot.get("timezone") or "Asia/Shanghai")
     except Exception:
+        assert DEFAULT_ORIGIN.tzinfo is not None
         return DEFAULT_ORIGIN.tzinfo
 
 

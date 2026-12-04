@@ -9,6 +9,11 @@ from sqlalchemy import engine_from_config, pool
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+# Alembic owns schema creation. Never let the app's SQLite compatibility
+# initializer run while migrations are being applied, even if the deployment
+# forgot to set DAG_SKIP_INIT_DB.
+os.environ["DAG_SKIP_INIT_DB"] = "1"
+
 from api.db import Base  # noqa: E402
 
 config = context.config

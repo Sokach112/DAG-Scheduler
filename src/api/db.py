@@ -529,8 +529,8 @@ def _add_organizations(conn: Connection) -> None:
             {"org": org_id})
         # Existing administrators become organization superadmins.
         conn.execute(text(
-            "UPDATE users SET is_superadmin = 1 "
-            "WHERE is_admin = 1 AND is_superadmin = 0"))
+            "UPDATE users SET is_superadmin = TRUE "
+            "WHERE is_admin = TRUE AND is_superadmin = FALSE"))
     if "workspaces" in tables:
         _add_column_if_missing(conn, "workspaces", "org_id", "TEXT")
         conn.execute(text(
@@ -657,6 +657,11 @@ def _add_calendar_columns(conn: Connection) -> None:
 def init_db() -> None:
     with engine.begin() as conn:
         Base.metadata.create_all(bind=conn)
+        # The compatibility ALTER statements are SQLite-specific. Postgres
+        # deployments use Alembic (Render start command) and must never run
+        # these old SQLite migrations.
+        if not IS_SQLITE:
+            return
         _migrate_legacy_projects(conn)
         _add_wsid_column(conn)
         _add_workers_column(conn)
