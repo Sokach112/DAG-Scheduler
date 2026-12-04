@@ -548,11 +548,15 @@ was partially initialized by an earlier failed deploy. If current tables exist
 without an `alembic_version` row, it stamps the baseline; if the schema is older
 than the baseline, it fails with instructions instead of silently corrupting it.
 
-The blueprint is configured for the frontend at:
+The blueprint creates both services and configures:
 
 ```text
 https://dag-scheduler-frontend.onrender.com
+https://dag-scheduler-api.onrender.com
 ```
+
+The frontend static service includes `VITE_API_BASE_URL` and an SPA rewrite so
+`/login` serves `index.html` instead of returning 404.
 
 Required secret:
 
@@ -571,12 +575,15 @@ Set `DAG_BOOTSTRAP_TOKEN` before the first deploy. Without it, the public
 
 Set the optional SMTP and OIDC variables if those features are used.
 
-For the static frontend at
-`https://dag-scheduler-frontend.onrender.com`, set the build-time variable:
+The frontend build-time variable is:
 
 ```text
 VITE_API_BASE_URL=https://dag-scheduler-api.onrender.com
 ```
+
+If the frontend service already exists outside this blueprint, set that variable
+in the Render Static Site settings and redeploy. Also add a rewrite from
+`/*` to `/index.html`; otherwise opening `/login` directly returns 404.
 
 The frontend appends API paths and sends cookies with `credentials: include`.
 `DAG_CORS_ORIGINS` is already set to the frontend origin in `render.yaml`.

@@ -421,6 +421,20 @@ let suppressTaskRun = false
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error)
 
+const readJsonResponse = async (res: Response, context = 'API') => {
+  const text = await res.text()
+  if (!text) {
+    throw new Error(
+      `${context} returned an empty response. Check VITE_API_BASE_URL and the API service URL.`)
+  }
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new Error(
+      `${context} returned a non-JSON response. Check VITE_API_BASE_URL and CORS.`)
+  }
+}
+
 const readApiError = async (res: Response) => {
   if (res.status === 401 && authUser.value) {
     authUser.value = null
@@ -1229,7 +1243,7 @@ const handleAuthSubmit = async (payload: any) => {
         })
       })
       if (!res.ok) throw new Error(await readApiError(res))
-      authUser.value = await res.json()
+      authUser.value = await readJsonResponse(res, 'MFA verification')
       mfaChallenge.value = ''
       needsSetup.value = false
       const redirect = typeof route.query.redirect === 'string'
@@ -1279,7 +1293,7 @@ const handleAuthSubmit = async (payload: any) => {
         })
       })
       if (!res.ok) throw new Error(await readApiError(res))
-      authUser.value = await res.json()
+      authUser.value = await readJsonResponse(res, 'Invitation acceptance')
       needsSetup.value = false
       skipRouteLoad = true
       await router.replace('/')
@@ -1302,7 +1316,7 @@ const handleAuthSubmit = async (payload: any) => {
       body: JSON.stringify(body)
     })
     if (!res.ok) throw new Error(await readApiError(res))
-    const result = await res.json()
+    const result = await readJsonResponse(res, 'Login')
     if (result.mfa_required) {
       mfaChallenge.value = result.challenge_token
       return
