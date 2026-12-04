@@ -543,12 +543,22 @@ The service start command runs migrations before the API:
 alembic upgrade head && uvicorn api.app:app --host 0.0.0.0 --port $PORT --workers 1
 ```
 
-Required Render values that cannot be inferred:
+The blueprint is configured for the frontend at:
 
 ```text
-DAG_PUBLIC_BASE_URL=https://<frontend-domain>
-DAG_CORS_ORIGINS=https://<frontend-domain>
+https://dag-scheduler-frontend.onrender.com
+```
+
+Required secret:
+
+```text
 DAG_BOOTSTRAP_TOKEN=<one-time setup secret>
+```
+
+The API service is expected at:
+
+```text
+https://dag-scheduler-api.onrender.com
 ```
 
 Set `DAG_BOOTSTRAP_TOKEN` before the first deploy. Without it, the public
@@ -556,19 +566,28 @@ Set `DAG_BOOTSTRAP_TOKEN` before the first deploy. Without it, the public
 
 Set the optional SMTP and OIDC variables if those features are used.
 
-For a separate Render static frontend, set the build-time variable:
+For the static frontend at
+`https://dag-scheduler-frontend.onrender.com`, set the build-time variable:
 
 ```text
 VITE_API_BASE_URL=https://dag-scheduler-api.onrender.com
 ```
 
-The frontend appends the API paths and sends cookies with `credentials: include`.
-Add the static site origin to `DAG_CORS_ORIGINS`. If the frontend and API are on
-different sites (not just the same `onrender.com` site), set
-`DAG_COOKIE_SAMESITE=none` in addition to `DAG_COOKIE_SECURE=1`.
+The frontend appends API paths and sends cookies with `credentials: include`.
+`DAG_CORS_ORIGINS` is already set to the frontend origin in `render.yaml`.
 
-Alternatively, serve the frontend from the same origin as the API so relative
-`/api` requests continue to work without `VITE_API_BASE_URL`.
+**Important:** `onrender.com` is on the public suffix list, so the frontend and
+API subdomains are different sites. The API therefore uses:
+
+```text
+DAG_COOKIE_SECURE=1
+DAG_COOKIE_SAMESITE=none
+```
+
+Some browsers may still block third-party cookies. For the most reliable
+deployment, use a custom domain (for example `app.example.com` and
+`api.example.com`) or proxy the API under the frontend origin so cookies are
+same-site.
 
 ### PostgreSQL and Alembic
 

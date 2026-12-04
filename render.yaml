@@ -27,12 +27,14 @@ services:
         value: "1"
       - key: DAG_BOOTSTRAP_TOKEN
         sync: false
+      # onrender.com is a public suffix, so the frontend and API are
+      # cross-site and require SameSite=None; Secure.
       - key: DAG_COOKIE_SAMESITE
-        value: lax
+        value: none
       - key: DAG_PUBLIC_BASE_URL
-        sync: false
+        value: https://dag-scheduler-frontend.onrender.com
       - key: DAG_CORS_ORIGINS
-        sync: false
+        value: https://dag-scheduler-frontend.onrender.com
       - key: DAG_SMTP_HOST
         sync: false
       - key: DAG_SMTP_PORT
