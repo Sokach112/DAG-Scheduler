@@ -224,3 +224,34 @@ def test_what_if_endpoint_negative_duration(client):
     r = client.post(f"/plan/{pid}/what-if",
                     json={"eid": "A", "new_duration": -1})
     assert r.status_code == 400
+
+
+def test_health_is_public_and_database_backed():
+    from fastapi.testclient import TestClient
+    response = TestClient(app).get("/health")
+    assert response.status_code == 200
+    assert response.json()["database"] == "ok"
+
+
+def test_render_database_url_normalization(monkeypatch):
+    from api.db import _normalize_database_url
+    monkeypatch.delenv("DAG_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DAG_SCHEDULER_DB", raising=False)
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgres://user:pass@example.render.com:5432/db?sslmode=require",
+    )
+    url, _, is_sqlite = _normalize_database_url()
+    assert url.startswith("postgresql+psycopg2://")
+    assert is_sqlite is False
+
+
+def test_sqlite_path_normalization(monkeypatch):
+    from api.db import _normalize_database_url
+    monkeypatch.delenv("DAG_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("DAG_SCHEDULER_DB", "/tmp/dag_render_path_test.db")
+    url, path, is_sqlite = _normalize_database_url()
+    assert url.startswith("sqlite:///")
+    assert path.endswith("dag_render_path_test.db")
+    assert is_sqlite is True

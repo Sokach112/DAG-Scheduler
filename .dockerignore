@@ -14,3 +14,7 @@ build/
 *.md
 !README.md
 .env
+.tmp-chrome/
+*.db
+*.sqlite*
+src/api/scheduler.db

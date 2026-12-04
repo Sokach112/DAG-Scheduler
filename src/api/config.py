@@ -32,6 +32,9 @@ CORS_ORIGINS = [
 ]
 
 COOKIE_SECURE = _env_bool("DAG_COOKIE_SECURE", IS_PRODUCTION)
+COOKIE_SAMESITE = os.environ.get("DAG_COOKIE_SAMESITE", "lax").strip().lower()
+if COOKIE_SAMESITE not in {"lax", "strict", "none"}:
+    COOKIE_SAMESITE = "lax"
 SESSION_DAYS = _env_int("DAG_SESSION_DAYS", 7)
 
 TRUST_PROXY = _env_bool("DAG_TRUST_PROXY", False)
@@ -44,6 +47,7 @@ PUBLIC_BASE_URL = os.environ.get(
 
 INVITE_DAYS = _env_int("DAG_INVITE_DAYS", 7)
 RESET_MINUTES = _env_int("DAG_RESET_MINUTES", 30)
+BOOTSTRAP_TOKEN = os.environ.get("DAG_BOOTSTRAP_TOKEN", "").strip()
 
 SMTP_HOST = os.environ.get("DAG_SMTP_HOST", "").strip()
 SMTP_PORT = _env_int("DAG_SMTP_PORT", 587)

@@ -39,19 +39,66 @@ from dag_scheduler.project import DEFAULT_ORIGIN
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATABASE_URL = os.environ.get("DAG_DATABASE_URL", "").strip()
-if DATABASE_URL:
-    DB_PATH = DATABASE_URL
-    IS_SQLITE = DATABASE_URL.startswith("sqlite")
-    engine = create_engine(DATABASE_URL, pool_pre_ping=True)
-else:
-    DB_PATH = os.environ.get(
-        "DAG_SCHEDULER_DB", os.path.join(BASE_DIR, "scheduler.db"))
-    if os.path.dirname(DB_PATH):
-        os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    IS_SQLITE = True
+
+
+def _normalize_database_url() -> tuple[str, str, bool]:
+    """Resolve Render/SQLAlchemy URLs and legacy SQLite path settings.
+
+    Supported precedence:
+    DAG_DATABASE_URL -> DATABASE_URL -> DAG_SCHEDULER_DB (path or URL).
+    """
+    raw = (
+        os.environ.get("DAG_DATABASE_URL")
+        or os.environ.get("DATABASE_URL")
+        or os.environ.get("DAG_SCHEDULER_DB")
+        or os.path.join(BASE_DIR, "scheduler.db")
+    ).strip()
+
+    if raw.startswith("postgres://"):
+        raw = raw.replace("postgres://", "postgresql://", 1)
+    # psycopg2-binary is the guaranteed Render driver. SQLAlchemy 2.1 may
+    # otherwise choose psycopg v3 for a bare postgresql:// URL.
+    if raw.startswith("postgresql://"):
+        raw = "postgresql+psycopg2://" + raw[len("postgresql://"):]
+
+    if "://" not in raw:
+        # Legacy DAG_SCHEDULER_DB value is a filesystem path.
+        path = os.path.abspath(os.path.expanduser(raw))
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        return f"sqlite:///{path}", path, True
+
+    is_sqlite = raw.startswith("sqlite")
+    db_path = raw
+    if is_sqlite:
+        # Ensure the parent directory exists for sqlite:///relative paths.
+        prefix = "sqlite:///"
+        if raw.startswith(prefix):
+            file_path = raw[len(prefix):]
+            if file_path and file_path != ":memory:":
+                parent = os.path.dirname(os.path.abspath(file_path))
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                db_path = os.path.abspath(file_path)
+    return raw, db_path, is_sqlite
+
+
+DATABASE_URL, DB_PATH, IS_SQLITE = _normalize_database_url()
+
+if IS_SQLITE:
     engine = create_engine(
-        f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False})
+        DATABASE_URL,
+        connect_args={"check_same_thread": False},
+        pool_pre_ping=True,
+    )
+else:
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        pool_recycle=300,
+    )
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def _enable_sqlite_foreign_keys(
@@ -66,11 +113,13 @@ if IS_SQLITE:
     event.listen(engine, "connect", _enable_sqlite_foreign_keys)
 
 
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-
 class Base(DeclarativeBase):
     pass
+
+
+def check_database() -> None:
+    with engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
 
 
 def _utcnow() -> datetime:

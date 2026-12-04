@@ -84,7 +84,7 @@ def start_session(response: Response, user_id: str) -> None:
         value=token,
         max_age=SESSION_DAYS * 24 * 60 * 60,
         httponly=True,
-        samesite="lax",
+        samesite=config.COOKIE_SAMESITE,
         secure=secure,
         path="/",
     )

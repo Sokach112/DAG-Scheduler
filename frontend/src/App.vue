@@ -8,6 +8,7 @@
     :token="authToken"
     :inviteEmail="inviteEmail"
     :ssoEnabled="ssoEnabled"
+    :bootstrapTokenRequired="bootstrapTokenRequired"
     :loading="authLoading"
     :error="authError"
     :notice="authNotice"
@@ -322,6 +323,7 @@ import {
 } from './utils/timezone'
 import { applyMergeChoices, mergeProjectState } from './utils/merge'
 import { downloadFromUrl } from './utils/download'
+import { apiUrl } from './api'
 
 const authUser = ref<any>(null)
 const authChecked = ref(false)
@@ -331,6 +333,7 @@ const needsSetup = ref(false)
 const inviteEmail = ref('')
 const authNotice = ref('')
 const ssoEnabled = ref(false)
+const bootstrapTokenRequired = ref(false)
 const mfaChallenge = ref('')
 
 const route = useRoute()
@@ -1124,6 +1127,7 @@ const loadAuthMeta = async () => {
     if (status.ok) {
       const body = await status.json()
       needsSetup.value = Boolean(body.needs_setup)
+      bootstrapTokenRequired.value = Boolean(body.bootstrap_token_required)
     }
   } catch { /* non-critical */ }
 }
@@ -1206,8 +1210,8 @@ const backToLogin = () => {
 const startSso = () => {
   const redirect = typeof route.query.redirect === 'string'
     ? route.query.redirect : '/'
-  window.location.href =
-    `/api/auth/oidc/login?redirect=${encodeURIComponent(redirect)}`
+  window.location.href = apiUrl(
+    `/api/auth/oidc/login?redirect=${encodeURIComponent(redirect)}`)
 }
 
 const handleAuthSubmit = async (payload: any) => {
@@ -1288,7 +1292,8 @@ const handleAuthSubmit = async (payload: any) => {
       ? {
           username: payload.username,
           display_name: payload.displayName,
-          password: payload.password
+          password: payload.password,
+          bootstrap_token: payload.bootstrapToken
         }
       : { username: payload.username, password: payload.password }
     const res = await fetch(endpoint, {

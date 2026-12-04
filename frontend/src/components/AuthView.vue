@@ -18,6 +18,11 @@
       </p>
 
       <form class="mt-5 flex flex-col gap-3" @submit.prevent="submit">
+        <label v-if="mode === 'setup' && bootstrapTokenRequired" class="text-xs text-gray-600">
+          Setup token
+          <input v-model="bootstrapToken" type="password" class="mt-1 w-full border border-gray-300 rounded-md px-3 py-2 text-sm" placeholder="Deployment setup token" />
+        </label>
+
         <template v-if="mode === 'forgot'">
           <label class="text-xs text-gray-600">
             Username or email
@@ -82,6 +87,7 @@ const props = defineProps<{
   token?: string
   inviteEmail?: string
   ssoEnabled?: boolean
+  bootstrapTokenRequired?: boolean
   loading: boolean
   error: string
   notice?: string
@@ -94,6 +100,7 @@ const displayName = ref('')
 const identifier = ref('')
 const password = ref('')
 const mfaCode = ref('')
+const bootstrapToken = ref('')
 const confirmPassword = ref('')
 const localError = ref('')
 
@@ -158,7 +165,8 @@ const submit = () => {
     username: username.value.trim(),
     displayName: displayName.value.trim(),
     password: password.value,
-    token: props.token
+    token: props.token,
+    bootstrapToken: bootstrapToken.value
   })
 }
 </script>

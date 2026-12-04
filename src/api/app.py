@@ -40,6 +40,7 @@ from dag_scheduler.default_holidays import holiday_coverage
 from dag_scheduler.parallel import ParallelScheduler
 
 from . import auth, config, mailer, oidc, store
+from .db import check_database
 from .rate_limit import limiter
 
 app = FastAPI(title="DAG Scheduler API")
@@ -188,6 +189,7 @@ class AuthBootstrapIn(BaseModel):
     username: str
     display_name: str = ""
     password: str
+    bootstrap_token: Optional[str] = None
 
 
 class LoginIn(BaseModel):
@@ -1029,6 +1031,18 @@ def _auth_link(path: str, token: str) -> str:
     return f"{config.PUBLIC_BASE_URL}{path}?token={token}"
 
 
+@app.get("/health")
+def health():
+    try:
+        check_database()
+        return {"status": "ok", "database": "ok"}
+    except Exception:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "error", "database": "unavailable"},
+        )
+
+
 # ---------- auth ----------
 @app.get("/auth/oidc/status")
 def oidc_status():
@@ -1098,6 +1112,7 @@ def auth_status(request: Request):
     user = auth.current_user(request)
     return {
         "needs_setup": not store.has_users(),
+        "bootstrap_token_required": bool(config.BOOTSTRAP_TOKEN),
         "authenticated": user is not None,
         "user": auth.user_payload(user) if user else None,
     }
@@ -1109,6 +1124,9 @@ def auth_bootstrap(data: AuthBootstrapIn, request: Request,
     if store.has_users():
         raise HTTPException(
             status_code=409, detail="setup has already been completed")
+    if config.BOOTSTRAP_TOKEN and not secrets.compare_digest(
+            data.bootstrap_token or "", config.BOOTSTRAP_TOKEN):
+        raise HTTPException(status_code=403, detail="invalid setup token")
     username = auth.normalize_username(data.username)
     password = auth.validate_password(data.password)
     if store.get_user_by_username(username) is not None:

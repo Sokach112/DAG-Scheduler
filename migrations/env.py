@@ -15,9 +15,17 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-url = (os.environ.get("DAG_DATABASE_URL")
-       or os.environ.get("DAG_SCHEDULER_DB"))
+url = (
+    os.environ.get("DAG_DATABASE_URL")
+    or os.environ.get("DATABASE_URL")
+    or os.environ.get("DAG_SCHEDULER_DB")
+)
 if url:
+    url = url.strip()
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql://", 1)
+    if url.startswith("postgresql://"):
+        url = "postgresql+psycopg2://" + url[len("postgresql://"):]
     if not url.startswith("sqlite") and "://" not in url:
         url = f"sqlite:///{url}"
     config.set_main_option("sqlalchemy.url", url)

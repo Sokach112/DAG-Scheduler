@@ -387,14 +387,17 @@ MFA verification. Auth endpoints are rate-limited per client IP.
 
 | Variable | Purpose |
 |---|---|
-| `DAG_DATABASE_URL` | Full SQLAlchemy URL; overrides the SQLite path (e.g. `postgresql+psycopg://...`) |
+| `DAG_DATABASE_URL` | Full SQLAlchemy URL; overrides the SQLite path (e.g. `postgresql://...`) |
+| `DATABASE_URL` | Render fallback for `DAG_DATABASE_URL` (normalized automatically) |
 | `DAG_SCHEDULER_DB` | SQLite file path when `DAG_DATABASE_URL` is unset |
 | `DAG_ENV` | `production` enables secure cookies by default |
 | `DAG_CORS_ORIGINS` | Comma-separated allowed origins |
 | `DAG_COOKIE_SECURE` | Force `Secure` cookies (`1`/`0`) |
+| `DAG_COOKIE_SAMESITE` | `lax`, `strict`, or `none` for cross-site frontend/API cookies |
 | `DAG_TRUST_PROXY` | Trust `X-Forwarded-For` for rate-limit IPs |
 | `DAG_RATE_LIMIT` | Enable/disable the in-process limiter |
 | `DAG_PUBLIC_BASE_URL` | Frontend base URL used in invitation/reset links |
+| `DAG_BOOTSTRAP_TOKEN` | When set, first-run setup requires this token |
 | `DAG_SMTP_HOST` / `DAG_SMTP_PORT` / `DAG_SMTP_USERNAME` / `DAG_SMTP_PASSWORD` / `DAG_SMTP_FROM` | Optional email delivery |
 | `DAG_OIDC_ISSUER` / `DAG_OIDC_CLIENT_ID` / `DAG_OIDC_CLIENT_SECRET` / `DAG_OIDC_REDIRECT_URI` / `DAG_OIDC_AUTO_CREATE` | Generic OIDC SSO |
 
@@ -524,6 +527,49 @@ HTTP errors are returned as:
 
 Validation errors (`422`) keep the structured Pydantic detail list.
 
+### Render deployment
+
+The repository includes `render.yaml`, which creates:
+
+- a Render PostgreSQL database named `dag-scheduler-db`;
+- a Docker web service `dag-scheduler-api`;
+- `/health` as the health check;
+- `DAG_DATABASE_URL` from the database connection string;
+- production cookie/security settings.
+
+The service start command runs migrations before the API:
+
+```bash
+alembic upgrade head && uvicorn api.app:app --host 0.0.0.0 --port $PORT --workers 1
+```
+
+Required Render values that cannot be inferred:
+
+```text
+DAG_PUBLIC_BASE_URL=https://<frontend-domain>
+DAG_CORS_ORIGINS=https://<frontend-domain>
+DAG_BOOTSTRAP_TOKEN=<one-time setup secret>
+```
+
+Set `DAG_BOOTSTRAP_TOKEN` before the first deploy. Without it, the public
+`/setup` flow is open until the first administrator account is created.
+
+Set the optional SMTP and OIDC variables if those features are used.
+
+For a separate Render static frontend, set the build-time variable:
+
+```text
+VITE_API_BASE_URL=https://dag-scheduler-api.onrender.com
+```
+
+The frontend appends the API paths and sends cookies with `credentials: include`.
+Add the static site origin to `DAG_CORS_ORIGINS`. If the frontend and API are on
+different sites (not just the same `onrender.com` site), set
+`DAG_COOKIE_SAMESITE=none` in addition to `DAG_COOKIE_SECURE=1`.
+
+Alternatively, serve the frontend from the same origin as the API so relative
+`/api` requests continue to work without `VITE_API_BASE_URL`.
+
 ### PostgreSQL and Alembic
 
 Install the optional PostgreSQL dependencies:
@@ -535,7 +581,8 @@ pip install -e ".[api,postgres]"
 Point the API at PostgreSQL:
 
 ```bash
-export DAG_DATABASE_URL="postgresql+psycopg://user:password@host/dag_scheduler"
+export DAG_DATABASE_URL="postgresql+psycopg2://user:password@host/dag_scheduler"
+# or let Render provide DATABASE_URL
 export DAG_ENV=production
 uvicorn api.app:app --host 0.0.0.0 --port 8000
 ```
@@ -550,7 +597,10 @@ alembic upgrade head
 The Alembic scaffold and baseline migration live in `migrations/`. For local
 SQLite, the application continues to create/upgrade its schema automatically at
 startup. Set `DAG_SKIP_INIT_DB=1` in production if migrations are managed
-separately.
+separately. Render's blueprint sets this automatically.
+
+`DATABASE_URL` is accepted as a fallback for Render's conventional environment
+variable. `postgres://` URLs are normalized to `postgresql://` automatically.
 
 ## Docker
 
