@@ -25,4 +25,5 @@ class Workspace:
     wsid: str
     name: str
     description: str = ""
+    org_id: Optional[str] = None
     created_at: Optional[datetime.datetime] = None

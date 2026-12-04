@@ -39,13 +39,19 @@ from dag_scheduler.project import DEFAULT_ORIGIN
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get(
-    "DAG_SCHEDULER_DB", os.path.join(BASE_DIR, "scheduler.db"))
-if os.path.dirname(DB_PATH):
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-
-engine = create_engine(
-    f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False})
+DATABASE_URL = os.environ.get("DAG_DATABASE_URL", "").strip()
+if DATABASE_URL:
+    DB_PATH = DATABASE_URL
+    IS_SQLITE = DATABASE_URL.startswith("sqlite")
+    engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+else:
+    DB_PATH = os.environ.get(
+        "DAG_SCHEDULER_DB", os.path.join(BASE_DIR, "scheduler.db"))
+    if os.path.dirname(DB_PATH):
+        os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    IS_SQLITE = True
+    engine = create_engine(
+        f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False})
 
 
 def _enable_sqlite_foreign_keys(
@@ -56,7 +62,8 @@ def _enable_sqlite_foreign_keys(
     cursor.close()
 
 
-event.listen(engine, "connect", _enable_sqlite_foreign_keys)
+if IS_SQLITE:
+    event.listen(engine, "connect", _enable_sqlite_foreign_keys)
 
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -81,11 +88,26 @@ class WorkspaceModel(Base):
         String, nullable=False, default="My Workspace")
     description: Mapped[str] = mapped_column(
         Text, nullable=False, default="")
+    org_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("organizations.org_id", ondelete="CASCADE"),
+        nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=_utcnow)
 
     projects: Mapped[List["ProjectModel"]] = relationship(
         back_populates="workspace", cascade="all, delete-orphan")
+
+
+class OrganizationModel(Base):
+    __tablename__ = "organizations"
+
+    org_id: Mapped[str] = mapped_column(
+        String, primary_key=True, index=True,
+        default=lambda: uuid.uuid4().hex[:8])
+    name: Mapped[str] = mapped_column(
+        String, nullable=False, default="Default organization")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utcnow)
 
 
 class UserModel(Base):
@@ -98,8 +120,19 @@ class UserModel(Base):
         String, nullable=False, unique=True, index=True)
     display_name: Mapped[str] = mapped_column(
         String, nullable=False, default="")
+    email: Mapped[Optional[str]] = mapped_column(
+        String, nullable=True, index=True)
+    org_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("organizations.org_id", ondelete="CASCADE"),
+        nullable=True, index=True)
+    is_superadmin: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0")
     password_hash: Mapped[str] = mapped_column(String, nullable=False)
     is_admin: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0")
+    mfa_secret: Mapped[Optional[str]] = mapped_column(
+        String, nullable=True)
+    mfa_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0")
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="1")
@@ -122,6 +155,55 @@ class UserSessionModel(Base):
         DateTime, nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=_utcnow)
+
+
+class PasswordResetModel(Base):
+    __tablename__ = "password_resets"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    used_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True)
+
+
+class InvitationModel(Base):
+    __tablename__ = "invitations"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    email: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    org_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("organizations.org_id", ondelete="CASCADE"),
+        nullable=True, index=True)
+    invited_by: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    workspace_ids_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]")
+    role: Mapped[str] = mapped_column(
+        String, nullable=False, default="editor")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    accepted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True)
+
+
+class MfaChallengeModel(Base):
+    __tablename__ = "mfa_challenges"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    used_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True)
 
 
 class WorkspaceMemberModel(Base):
@@ -363,6 +445,77 @@ def _add_worker_settings_columns(conn: Connection) -> None:
             "NOT NULL DEFAULT '[]'"))
 
 
+def _default_org_id(conn: Connection) -> str:
+    row = conn.execute(text(
+        "SELECT org_id FROM organizations ORDER BY created_at LIMIT 1")).first()
+    if row is not None:
+        return str(row[0])
+    org_id = uuid.uuid4().hex[:8]
+    conn.execute(text(
+        "INSERT INTO organizations (org_id, name, created_at) "
+        "VALUES (:org_id, :name, :now)"),
+        {"org_id": org_id, "name": "Default organization",
+         "now": _utcnow().isoformat(sep=" ")})
+    return org_id
+
+
+def _add_column_if_missing(conn: Connection, table: str,
+                           column: str, definition: str) -> None:
+    columns = {c["name"] for c in inspect(conn).get_columns(table)}
+    if column not in columns:
+        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+
+
+def _add_organizations(conn: Connection) -> None:
+    tables = inspect(conn).get_table_names()
+    if "organizations" not in tables:
+        return
+    org_id = _default_org_id(conn)
+    if "users" in tables:
+        _add_column_if_missing(conn, "users", "org_id", "TEXT")
+        _add_column_if_missing(
+            conn, "users", "is_superadmin", "INTEGER NOT NULL DEFAULT 0")
+        conn.execute(text(
+            "UPDATE users SET org_id = :org WHERE org_id IS NULL"),
+            {"org": org_id})
+        # Existing administrators become organization superadmins.
+        conn.execute(text(
+            "UPDATE users SET is_superadmin = 1 "
+            "WHERE is_admin = 1 AND is_superadmin = 0"))
+    if "workspaces" in tables:
+        _add_column_if_missing(conn, "workspaces", "org_id", "TEXT")
+        conn.execute(text(
+            "UPDATE workspaces SET org_id = :org WHERE org_id IS NULL"),
+            {"org": org_id})
+    if "invitations" in tables:
+        _add_column_if_missing(conn, "invitations", "org_id", "TEXT")
+        conn.execute(text(
+            "UPDATE invitations SET org_id = :org WHERE org_id IS NULL"),
+            {"org": org_id})
+
+
+def _add_user_email_column(conn: Connection) -> None:
+    inspector = inspect(conn)
+    if "users" not in inspector.get_table_names():
+        return
+    columns = {c["name"] for c in inspector.get_columns("users")}
+    if "email" not in columns:
+        conn.execute(text("ALTER TABLE users ADD COLUMN email TEXT"))
+
+
+def _add_user_mfa_columns(conn: Connection) -> None:
+    inspector = inspect(conn)
+    if "users" not in inspector.get_table_names():
+        return
+    columns = {c["name"] for c in inspector.get_columns("users")}
+    if "mfa_secret" not in columns:
+        conn.execute(text("ALTER TABLE users ADD COLUMN mfa_secret TEXT"))
+    if "mfa_enabled" not in columns:
+        conn.execute(text(
+            "ALTER TABLE users ADD COLUMN mfa_enabled INTEGER "
+            "NOT NULL DEFAULT 0"))
+
+
 def _add_revision_label_column(conn: Connection) -> None:
     inspector = inspect(conn)
     if "project_revisions" not in inspector.get_table_names():
@@ -463,6 +616,10 @@ def init_db() -> None:
         _add_calendar_columns(conn)
         _migrate_team_mode(conn)
         _add_revision_label_column(conn)
+        _add_user_email_column(conn)
+        _add_user_mfa_columns(conn)
+        _add_organizations(conn)
 
 
-init_db()
+if os.environ.get("DAG_SKIP_INIT_DB", "").lower() not in {"1", "true", "yes"}:
+    init_db()

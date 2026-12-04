@@ -29,8 +29,10 @@ from dag_scheduler.serializer import (
 from sqlalchemy import update
 
 from .db import (
+    InvitationModel, MfaChallengeModel, OrganizationModel, PasswordResetModel,
     ProjectModel, ProjectRevisionModel, SessionLocal, UserModel,
-    UserSessionModel, WorkspaceMemberModel, WorkspaceModel,
+    UserSessionModel,
+    WorkspaceMemberModel, WorkspaceModel,
 )
 
 
@@ -78,17 +80,57 @@ def _row_to_workspace(row: WorkspaceModel) -> Workspace:
         wsid=row.wsid,
         name=row.name or "My Workspace",
         description=row.description or "",
+        org_id=row.org_id,
         created_at=row.created_at,
     )
 
 
-def create_workspace(workspace: Workspace) -> Workspace:
+def get_or_create_default_org() -> Dict:
+    with SessionLocal() as session:
+        row = session.query(OrganizationModel).order_by(
+            OrganizationModel.created_at, OrganizationModel.org_id).first()
+        if row is None:
+            row = OrganizationModel(name="Default organization")
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+        return {
+            "org_id": row.org_id,
+            "name": row.name,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+
+
+def list_organizations() -> List[Dict]:
+    with SessionLocal() as session:
+        rows = session.query(OrganizationModel).order_by(
+            OrganizationModel.created_at).all()
+        return [
+            {"org_id": row.org_id, "name": row.name,
+             "created_at": row.created_at.isoformat() if row.created_at else None}
+            for row in rows
+        ]
+
+
+def create_organization(name: str) -> Dict:
+    with SessionLocal() as session:
+        row = OrganizationModel(name=name.strip() or "Organization")
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        return {"org_id": row.org_id, "name": row.name}
+
+
+def create_workspace(workspace: Workspace,
+                     org_id: Optional[str] = None) -> Workspace:
     """Insert a new workspace and return the persisted version."""
+    target_org = workspace.org_id or org_id or get_or_create_default_org()["org_id"]
     with SessionLocal() as session:
         row = WorkspaceModel(
             wsid=workspace.wsid or uuid.uuid4().hex[:8],
             name=workspace.name or "My Workspace",
             description=workspace.description or "",
+            org_id=target_org,
         )
         session.add(row)
         session.commit()
@@ -102,9 +144,12 @@ def get_workspace(wsid: str) -> Optional[Workspace]:
         return _row_to_workspace(row) if row else None
 
 
-def list_workspaces() -> List[Workspace]:
+def list_workspaces(org_id: Optional[str] = None) -> List[Workspace]:
     with SessionLocal() as session:
-        rows = session.query(WorkspaceModel).order_by(
+        query = session.query(WorkspaceModel)
+        if org_id is not None:
+            query = query.filter(WorkspaceModel.org_id == org_id)
+        rows = query.order_by(
             WorkspaceModel.created_at, WorkspaceModel.wsid).all()
         return [_row_to_workspace(row) for row in rows]
 
@@ -133,17 +178,16 @@ def delete_workspace(wsid: str) -> bool:
         return True
 
 
-def get_or_create_default_workspace() -> Workspace:
-    """Return the oldest workspace, creating 'My Workspace' if none exist.
-
-    Until the UI has a workspace picker, projects created without a wsid are
-    attached to this workspace.
-    """
+def get_or_create_default_workspace(org_id: Optional[str] = None) -> Workspace:
+    """Return the oldest workspace in an org, creating one if needed."""
+    target_org = org_id or get_or_create_default_org()["org_id"]
     with SessionLocal() as session:
-        row = session.query(WorkspaceModel).order_by(
+        row = session.query(WorkspaceModel).filter_by(
+            org_id=target_org).order_by(
             WorkspaceModel.created_at, WorkspaceModel.wsid).first()
         if row is None:
-            row = WorkspaceModel(name="My Workspace", description="")
+            row = WorkspaceModel(
+                name="My Workspace", description="", org_id=target_org)
             session.add(row)
             session.commit()
             session.refresh(row)
@@ -561,7 +605,11 @@ def _user_dict(row: UserModel) -> Dict:
         "id": row.id,
         "username": row.username,
         "display_name": row.display_name or row.username,
+        "email": row.email,
+        "org_id": row.org_id,
         "is_admin": bool(row.is_admin),
+        "is_superadmin": bool(row.is_superadmin),
+        "mfa_enabled": bool(row.mfa_enabled),
         "is_active": bool(row.is_active),
         "created_at": row.created_at.isoformat() if row.created_at else None,
     }
@@ -573,11 +621,17 @@ def has_users() -> bool:
 
 
 def create_user(username: str, display_name: str, password_hash: str,
-                is_admin: bool = False) -> Dict:
+                is_admin: bool = False, email: Optional[str] = None,
+                org_id: Optional[str] = None,
+                is_superadmin: bool = False) -> Dict:
+    target_org = org_id or get_or_create_default_org()["org_id"]
     with SessionLocal() as session:
         row = UserModel(
             username=username,
             display_name=display_name or username,
+            email=(email or None),
+            org_id=target_org,
+            is_superadmin=is_superadmin,
             password_hash=password_hash,
             is_admin=is_admin,
         )
@@ -604,10 +658,23 @@ def get_user_by_username(username: str) -> Optional[Dict]:
         return result
 
 
-def list_users() -> List[Dict]:
+def get_user_by_email(email: str) -> Optional[Dict]:
     with SessionLocal() as session:
-        rows = session.query(UserModel).order_by(
-            UserModel.created_at.asc()).all()
+        row = session.query(UserModel).filter_by(
+            email=email.strip().lower()).first()
+        if row is None:
+            return None
+        result = _user_dict(row)
+        result["password_hash"] = row.password_hash
+        return result
+
+
+def list_users(org_id: Optional[str] = None) -> List[Dict]:
+    with SessionLocal() as session:
+        query = session.query(UserModel)
+        if org_id is not None:
+            query = query.filter(UserModel.org_id == org_id)
+        rows = query.order_by(UserModel.created_at.asc()).all()
         return [_user_dict(row) for row in rows]
 
 
@@ -733,3 +800,215 @@ def assign_all_workspaces(user_id: str, role: str = "owner") -> None:
                 session.add(WorkspaceMemberModel(
                     wsid=wsid, user_id=user_id, role=role))
         session.commit()
+
+
+def update_user(user_id: str, *, display_name: Optional[str] = None,
+                email: Optional[str] = None,
+                is_active: Optional[bool] = None,
+                is_admin: Optional[bool] = None) -> Optional[Dict]:
+    with SessionLocal() as session:
+        row = session.get(UserModel, user_id)
+        if row is None:
+            return None
+        if display_name is not None:
+            row.display_name = display_name
+        if email is not None:
+            row.email = email.strip().lower() or None
+        if is_active is not None:
+            row.is_active = is_active
+        if is_admin is not None:
+            row.is_admin = is_admin
+        session.commit()
+        session.refresh(row)
+        return _user_dict(row)
+
+
+def delete_user_sessions(user_id: str) -> None:
+    with SessionLocal() as session:
+        session.query(UserSessionModel).filter_by(
+            user_id=user_id).delete()
+        session.commit()
+
+
+def create_password_reset(user_id: str, token_hash: str,
+                          expires_at: datetime) -> None:
+    with SessionLocal() as session:
+        session.add(PasswordResetModel(
+            id=token_hash, user_id=user_id, expires_at=expires_at))
+        session.commit()
+
+
+def get_password_reset(token_hash: str) -> Optional[Dict]:
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    with SessionLocal() as session:
+        row = session.get(PasswordResetModel, token_hash)
+        if row is None or row.used_at is not None or row.expires_at <= now:
+            return None
+        user = session.get(UserModel, row.user_id)
+        if user is None or not user.is_active:
+            return None
+        return {"user_id": user.id, "username": user.username,
+                "email": user.email}
+
+
+def consume_password_reset(token_hash: str, password_hash: str) -> bool:
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    with SessionLocal() as session:
+        row = session.get(PasswordResetModel, token_hash)
+        if row is None or row.used_at is not None or row.expires_at <= now:
+            return False
+        user = session.get(UserModel, row.user_id)
+        if user is None or not user.is_active:
+            return False
+        user.password_hash = password_hash
+        row.used_at = now
+        session.query(UserSessionModel).filter_by(
+            user_id=user.id).delete()
+        session.commit()
+        return True
+
+
+def create_invitation(email: str, invited_by: str, workspace_ids: List[str],
+                      role: str, token_hash: str, expires_at: datetime,
+                      org_id: Optional[str] = None) -> Dict:
+    with SessionLocal() as session:
+        row = InvitationModel(
+            id=token_hash,
+            email=email.strip().lower(),
+            invited_by=invited_by,
+            org_id=org_id,
+            workspace_ids_json=json.dumps(workspace_ids),
+            role=role,
+            expires_at=expires_at,
+        )
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        return _invitation_dict(row)
+
+
+def _invitation_dict(row: InvitationModel) -> Dict:
+    try:
+        workspace_ids = json.loads(row.workspace_ids_json or "[]")
+    except Exception:
+        workspace_ids = []
+    return {
+        "id": row.id,
+        "email": row.email,
+        "org_id": row.org_id,
+        "workspace_ids": workspace_ids,
+        "role": row.role,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "accepted_at": row.accepted_at.isoformat() if row.accepted_at else None,
+    }
+
+
+def list_invitations() -> List[Dict]:
+    with SessionLocal() as session:
+        rows = session.query(InvitationModel).order_by(
+            InvitationModel.created_at.desc()).limit(200).all()
+        return [_invitation_dict(row) for row in rows]
+
+
+def get_invitation(token_hash: str) -> Optional[Dict]:
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    with SessionLocal() as session:
+        row = session.get(InvitationModel, token_hash)
+        if (row is None or row.accepted_at is not None
+                or row.expires_at <= now):
+            return None
+        return _invitation_dict(row)
+
+
+def accept_invitation(token_hash: str, user: Dict) -> bool:
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    with SessionLocal() as session:
+        row = session.get(InvitationModel, token_hash)
+        if (row is None or row.accepted_at is not None
+                or row.expires_at <= now):
+            return False
+        row.accepted_at = now
+        workspace_ids = json.loads(row.workspace_ids_json or "[]")
+        for wsid in workspace_ids:
+            if session.get(WorkspaceModel, wsid) is None:
+                continue
+            exists = session.query(WorkspaceMemberModel).filter_by(
+                wsid=wsid, user_id=user["id"]).first()
+            if exists is None:
+                session.add(WorkspaceMemberModel(
+                    wsid=wsid, user_id=user["id"], role=row.role))
+        session.commit()
+        return True
+
+
+def delete_invitation(invitation_id: str) -> bool:
+    with SessionLocal() as session:
+        row = session.get(InvitationModel, invitation_id)
+        if row is None:
+            return False
+        session.delete(row)
+        session.commit()
+        return True
+
+
+def get_user_mfa_secret(user_id: str) -> Optional[str]:
+    with SessionLocal() as session:
+        row = session.get(UserModel, user_id)
+        return row.mfa_secret if row else None
+
+
+def set_user_mfa_secret(user_id: str, secret: str) -> bool:
+    with SessionLocal() as session:
+        row = session.get(UserModel, user_id)
+        if row is None:
+            return False
+        row.mfa_secret = secret
+        session.commit()
+        return True
+
+
+def set_user_mfa_enabled(user_id: str, enabled: bool) -> bool:
+    with SessionLocal() as session:
+        row = session.get(UserModel, user_id)
+        if row is None:
+            return False
+        row.mfa_enabled = enabled
+        if not enabled:
+            row.mfa_secret = None
+        session.commit()
+        return True
+
+
+def create_mfa_challenge(user_id: str, token_hash: str,
+                         expires_at: datetime) -> None:
+    with SessionLocal() as session:
+        session.add(MfaChallengeModel(
+            id=token_hash, user_id=user_id, expires_at=expires_at))
+        session.commit()
+
+
+def get_mfa_challenge_user(token_hash: str) -> Optional[Dict]:
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    with SessionLocal() as session:
+        row = session.get(MfaChallengeModel, token_hash)
+        if row is None or row.used_at is not None or row.expires_at <= now:
+            return None
+        user = session.get(UserModel, row.user_id)
+        if user is None or not user.is_active:
+            return None
+        return _user_dict(user)
+
+
+def consume_mfa_challenge(token_hash: str) -> Optional[Dict]:
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    with SessionLocal() as session:
+        row = session.get(MfaChallengeModel, token_hash)
+        if row is None or row.used_at is not None or row.expires_at <= now:
+            return None
+        user = session.get(UserModel, row.user_id)
+        if user is None or not user.is_active:
+            return None
+        row.used_at = now
+        session.commit()
+        return _user_dict(user)

@@ -6,7 +6,9 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - CORS_ORIGINS=*
+      - DAG_CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000
+      - DAG_PUBLIC_BASE_URL=http://localhost:5173
+      - DAG_COOKIE_SECURE=0
       - DAG_SCHEDULER_DB=/app/data/scheduler.db
     volumes:
       - dag-scheduler-data:/app/data

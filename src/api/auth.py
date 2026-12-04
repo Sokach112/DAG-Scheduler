@@ -2,20 +2,23 @@
 
 import base64
 import hashlib
+import struct
 import hmac
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 from typing import Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import store
+from . import config, store
 
 
 SESSION_COOKIE = "dags_session"
-SESSION_DAYS = 7
+SESSION_DAYS = config.SESSION_DAYS
 PBKDF2_ITERATIONS = 120_000
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,64}$")
 
@@ -75,8 +78,7 @@ def start_session(response: Response, user_id: str) -> None:
     token = secrets.token_urlsafe(32)
     store.create_session(
         user_id, session_token_hash(token), session_expiry())
-    secure = os.environ.get("DAG_COOKIE_SECURE", "").lower() in {
-        "1", "true", "yes"}
+    secure = config.COOKIE_SECURE
     response.set_cookie(
         key=SESSION_COOKIE,
         value=token,
@@ -128,4 +130,56 @@ def user_payload(user: Dict) -> Dict:
         "username": user["username"],
         "display_name": user["display_name"],
         "is_admin": bool(user["is_admin"]),
+        "is_superadmin": bool(user.get("is_superadmin")),
+        "org_id": user.get("org_id"),
+        "mfa_enabled": bool(user.get("mfa_enabled")),
     }
+
+
+def new_opaque_token() -> tuple[str, str]:
+    token = secrets.token_urlsafe(32)
+    return token, session_token_hash(token)
+
+
+def invitation_expiry() -> datetime:
+    return (datetime.now(timezone.utc).replace(tzinfo=None)
+            + timedelta(days=config.INVITE_DAYS))
+
+
+def reset_expiry() -> datetime:
+    return (datetime.now(timezone.utc).replace(tzinfo=None)
+            + timedelta(minutes=config.RESET_MINUTES))
+
+
+def generate_totp_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii")
+
+
+def totp_code(secret: str, timestamp: Optional[int] = None) -> str:
+    counter = int((timestamp if timestamp is not None else time.time()) // 30)
+    key = base64.b32decode(secret + "=" * ((8 - len(secret) % 8) % 8))
+    digest = hmac.new(
+        key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    value = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
+    return f"{value % 1_000_000:06d}"
+
+
+def verify_totp(secret: str, code: str, window: int = 1) -> bool:
+    code = (code or "").strip()
+    if not code.isdigit() or len(code) != 6:
+        return False
+    now = int(time.time())
+    for offset in range(-window, window + 1):
+        if hmac.compare_digest(code, totp_code(secret, now + offset * 30)):
+            return True
+    return False
+
+
+def totp_uri(secret: str, username: str) -> str:
+    label = quote(f"DAG Scheduler:{username}")
+    issuer = quote("DAG Scheduler")
+    return (
+        f"otpauth://totp/{label}?secret={secret}"
+        f"&issuer={issuer}&digits=6&period=30"
+    )

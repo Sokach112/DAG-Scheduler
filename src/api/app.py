@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import secrets
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -13,7 +14,7 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -38,7 +39,8 @@ from dag_scheduler.analysis import event_status, what_if
 from dag_scheduler.default_holidays import holiday_coverage
 from dag_scheduler.parallel import ParallelScheduler
 
-from . import auth, store
+from . import auth, config, mailer, oidc, store
+from .rate_limit import limiter
 
 app = FastAPI(title="DAG Scheduler API")
 # The Vite dev server serves the frontend separately. Only mount the local
@@ -50,13 +52,56 @@ if os.path.isdir("frontend"):
 # ---------- CORS (dev only; tighten for production) ----------
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=config.CORS_ORIGINS or ["http://localhost:5173"],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+RATE_LIMITS = {
+    "/auth/login": (config.RATE_LIMIT_LOGIN,
+                    config.RATE_LIMIT_WINDOW_SECONDS),
+    "/auth/bootstrap": (5, config.RATE_LIMIT_WINDOW_SECONDS),
+    "/auth/password-reset/request": (5, config.RATE_LIMIT_WINDOW_SECONDS),
+    "/auth/password-reset/confirm": (10, config.RATE_LIMIT_WINDOW_SECONDS),
+    "/auth/invite/accept": (10, config.RATE_LIMIT_WINDOW_SECONDS),
+    "/auth/mfa/verify": (10, config.RATE_LIMIT_WINDOW_SECONDS),
+}
 AUTH_PREFIXES = ("/workspaces", "/projects", "/plans", "/plan",
                  "/holidays", "/admin", "/users")
+
+
+def _client_ip(request: Request) -> str:
+    if config.TRUST_PROXY:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+@app.middleware("http")
+async def auth_rate_limit_middleware(request: Request, call_next):
+    rule = RATE_LIMITS.get(request.url.path)
+    if not config.RATE_LIMIT_ENABLED or rule is None:
+        return await call_next(request)
+    limit, window = rule
+    key = f"{request.url.path}:{_client_ip(request)}"
+    retry_after = limiter.hit(key, limit, window)
+    if retry_after is not None:
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+            content={"error": {
+                "status": 429,
+                "detail": "too many attempts; try again later",
+                "retry_after": retry_after,
+            }},
+        )
+    response = await call_next(request)
+    if response.status_code < 400 and request.url.path in {
+            "/auth/login", "/auth/mfa/verify"}:
+        limiter.reset(key)
+    return response
 
 
 @app.middleware("http")
@@ -127,6 +172,11 @@ class WhatIfIn(BaseModel):
 class WorkspaceCreateIn(BaseModel):
     name: str
     description: str = ""
+    org_id: Optional[str] = None
+
+
+class OrganizationCreateIn(BaseModel):
+    name: str
 
 
 class WorkspaceUpdateIn(BaseModel):
@@ -150,13 +200,61 @@ class ChangePasswordIn(BaseModel):
     new_password: str
 
 
+class MfaCodeIn(BaseModel):
+    code: str
+
+
+class MfaVerifyIn(BaseModel):
+    challenge_token: str
+    code: str
+
+
+class MfaDisableIn(BaseModel):
+    password: str
+
+
 class AdminUserCreateIn(BaseModel):
     username: str
     display_name: str = ""
+    email: Optional[str] = None
     password: str
+    org_id: Optional[str] = None
     is_admin: bool = False
     workspace_ids: List[str] = Field(default_factory=list)
     workspace_role: str = "editor"
+
+
+class AdminUserUpdateIn(BaseModel):
+    display_name: Optional[str] = None
+    email: Optional[str] = None
+    is_active: Optional[bool] = None
+    is_admin: Optional[bool] = None
+
+
+class AdminPasswordResetIn(BaseModel):
+    password: Optional[str] = None
+
+
+class InvitationCreateIn(BaseModel):
+    email: str
+    workspace_ids: List[str] = Field(default_factory=list)
+    role: str = "editor"
+
+
+class InvitationAcceptIn(BaseModel):
+    token: str
+    username: str
+    display_name: str = ""
+    password: str
+
+
+class PasswordResetRequestIn(BaseModel):
+    identifier: str
+
+
+class PasswordResetConfirmIn(BaseModel):
+    token: str
+    new_password: str
 
 
 class MemberCreateIn(BaseModel):
@@ -573,9 +671,15 @@ VALID_ROLES = set(ROLE_RANK)
 
 
 def _role_for_workspace(user: Dict, wsid: str) -> Optional[str]:
-    if user.get("is_admin"):
+    workspace = store.get_workspace(wsid)
+    if workspace is None:
+        return None
+    if user.get("is_superadmin"):
         return "owner"
-    return store.get_workspace_role(wsid, user["id"])
+    if user.get("is_admin") and workspace.org_id == user.get("org_id"):
+        return "owner"
+    role = store.get_workspace_role(wsid, user["id"])
+    return role
 
 
 def _require_workspace(request: Request, wsid: str,
@@ -609,6 +713,7 @@ def _workspace_payload(workspace: Workspace,
         "name": workspace.name,
         "description": workspace.description,
         "created_at": _iso_utc(workspace.created_at),
+        "org_id": workspace.org_id,
         "project_count": len(store.list_projects(wsid=workspace.wsid)),
         "role": role,
     }
@@ -879,7 +984,8 @@ def _workspace_import(blob: bytes, strategy: str = "cancel",
         wsid=target_wsid,
         name=str(name)[:120] or "Imported workspace",
         description=str(description)[:2000],
-    ))
+        org_id=user.get("org_id") if user else None,
+    ), org_id=user.get("org_id") if user else None)
     if user is not None:
         store.add_workspace_member(workspace.wsid, user["id"], "owner")
 
@@ -910,7 +1016,83 @@ def _workspace_import(blob: bytes, strategy: str = "cancel",
     }
 
 
+def _clean_email(value: Optional[str]) -> Optional[str]:
+    email = (value or "").strip().lower()
+    if not email:
+        return None
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        raise HTTPException(status_code=400, detail="invalid email address")
+    return email
+
+
+def _auth_link(path: str, token: str) -> str:
+    return f"{config.PUBLIC_BASE_URL}{path}?token={token}"
+
+
 # ---------- auth ----------
+@app.get("/auth/oidc/status")
+def oidc_status():
+    return {"enabled": oidc.enabled()}
+
+
+@app.get("/auth/oidc/login")
+async def oidc_login(redirect: str = "/"):
+    if not oidc.enabled():
+        raise HTTPException(status_code=404, detail="OIDC is not configured")
+    target = redirect if redirect.startswith("/") and not redirect.startswith("//") else "/"
+    try:
+        url = await oidc.authorization_url(target)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail="OIDC discovery failed") from exc
+    return RedirectResponse(url)
+
+
+@app.get("/auth/oidc/callback")
+async def oidc_callback(code: Optional[str] = None,
+                        state: Optional[str] = None):
+    if not oidc.enabled():
+        raise HTTPException(status_code=404, detail="OIDC is not configured")
+    if not code or not state:
+        return RedirectResponse(f"{config.PUBLIC_BASE_URL}/login?sso_error=1")
+    try:
+        info, redirect = await oidc.exchange(code, state)
+    except Exception:
+        return RedirectResponse(f"{config.PUBLIC_BASE_URL}/login?sso_error=1")
+    email = (info.get("email") or "").strip().lower()
+    if not email:
+        return RedirectResponse(f"{config.PUBLIC_BASE_URL}/login?sso_error=1")
+    record = store.get_user_by_email(email)
+    if record is None:
+        if not config.OIDC_AUTO_CREATE:
+            return RedirectResponse(
+                f"{config.PUBLIC_BASE_URL}/login?sso_error=no_account")
+        base = oidc.username_from_email(email)
+        username = base
+        suffix = 1
+        while store.get_user_by_username(username) is not None:
+            suffix += 1
+            username = f"{base}{suffix}"[:64]
+        user = store.create_user(
+            username=username,
+            display_name=(info.get("name") or info.get("preferred_username")
+                          or username),
+            email=email,
+            password_hash=auth.hash_password(secrets.token_urlsafe(32)),
+            is_admin=False,
+            org_id=store.get_or_create_default_org()["org_id"],
+        )
+        record = store.get_user_by_username(username)
+    else:
+        user = store.get_user(record["id"])
+    if record is None or not record.get("is_active"):
+        return RedirectResponse(f"{config.PUBLIC_BASE_URL}/login?sso_error=inactive")
+    target = redirect if redirect.startswith("/") and not redirect.startswith("//") else "/"
+    response = RedirectResponse(f"{config.PUBLIC_BASE_URL}{target}")
+    auth.start_session(response, record["id"])
+    return response
+
+
 @app.get("/auth/status")
 def auth_status(request: Request):
     user = auth.current_user(request)
@@ -931,11 +1113,14 @@ def auth_bootstrap(data: AuthBootstrapIn, request: Request,
     password = auth.validate_password(data.password)
     if store.get_user_by_username(username) is not None:
         raise HTTPException(status_code=409, detail="username already exists")
+    default_org = store.get_or_create_default_org()
     user = store.create_user(
         username=username,
         display_name=(data.display_name or username).strip(),
         password_hash=auth.hash_password(password),
         is_admin=True,
+        org_id=default_org["org_id"],
+        is_superadmin=True,
     )
     store.assign_all_workspaces(user["id"], "owner")
     auth.start_session(response, user["id"])
@@ -950,6 +1135,14 @@ def auth_login(data: LoginIn, request: Request, response: Response):
             or not auth.verify_password(data.password, user["password_hash"])):
         raise HTTPException(
             status_code=401, detail="invalid username or password")
+    if user.get("mfa_enabled"):
+        token, token_hash = auth.new_opaque_token()
+        expires = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=5)
+        store.create_mfa_challenge(user["id"], token_hash, expires)
+        return {
+            "mfa_required": True,
+            "challenge_token": token,
+        }
     auth.start_session(response, user["id"])
     return auth.user_payload(user)
 
@@ -966,7 +1159,8 @@ def auth_me(request: Request):
 
 
 @app.post("/auth/change-password")
-def auth_change_password(data: ChangePasswordIn, request: Request):
+def auth_change_password(data: ChangePasswordIn, request: Request,
+                         response: Response):
     user = auth.require_user(request)
     record = store.get_user_by_username(user["username"])
     if record is None or not auth.verify_password(
@@ -975,33 +1169,156 @@ def auth_change_password(data: ChangePasswordIn, request: Request):
             status_code=400, detail="current password is incorrect")
     password = auth.validate_password(data.new_password)
     store.set_user_password(user["id"], auth.hash_password(password))
+    store.delete_user_sessions(user["id"])
+    auth.start_session(response, user["id"])
     return {"ok": True}
+
+
+@app.post("/auth/mfa/verify")
+def auth_mfa_verify(data: MfaVerifyIn, response: Response):
+    token_hash = auth.session_token_hash(data.challenge_token)
+    user = store.get_mfa_challenge_user(token_hash)
+    if user is None:
+        raise HTTPException(
+            status_code=400, detail="MFA challenge is invalid or expired")
+    secret = store.get_user_mfa_secret(user["id"])
+    if not secret or not auth.verify_totp(secret, data.code):
+        raise HTTPException(status_code=401, detail="invalid MFA code")
+    store.consume_mfa_challenge(token_hash)
+    auth.start_session(response, user["id"])
+    return auth.user_payload(user)
+
+
+@app.post("/auth/mfa/setup")
+def auth_mfa_setup(request: Request):
+    user = auth.require_user(request)
+    if user.get("mfa_enabled"):
+        raise HTTPException(status_code=409, detail="MFA is already enabled")
+    secret = store.get_user_mfa_secret(user["id"])
+    if not secret:
+        secret = auth.generate_totp_secret()
+        store.set_user_mfa_secret(user["id"], secret)
+    return {
+        "secret": secret,
+        "otpauth_uri": auth.totp_uri(secret, user["username"]),
+    }
+
+
+@app.post("/auth/mfa/enable")
+def auth_mfa_enable(data: MfaCodeIn, request: Request):
+    user = auth.require_user(request)
+    secret = store.get_user_mfa_secret(user["id"])
+    if not secret:
+        raise HTTPException(
+            status_code=400, detail="start MFA setup first")
+    if not auth.verify_totp(secret, data.code):
+        raise HTTPException(status_code=400, detail="invalid MFA code")
+    store.set_user_mfa_enabled(user["id"], True)
+    return {"ok": True}
+
+
+@app.post("/auth/mfa/disable")
+def auth_mfa_disable(data: MfaDisableIn, request: Request):
+    user = auth.require_user(request)
+    record = store.get_user_by_username(user["username"])
+    if record is None or not auth.verify_password(
+            data.password, record["password_hash"]):
+        raise HTTPException(status_code=400, detail="password is incorrect")
+    store.set_user_mfa_enabled(user["id"], False)
+    return {"ok": True}
+
+
+@app.post("/auth/password-reset/request")
+def auth_password_reset_request(data: PasswordResetRequestIn):
+    identifier = (data.identifier or "").strip().lower()
+    user = store.get_user_by_username(identifier)
+    if user is None:
+        user = store.get_user_by_email(identifier)
+    if user is not None and user.get("is_active"):
+        token, token_hash = auth.new_opaque_token()
+        expires = auth.reset_expiry()
+        store.create_password_reset(user["id"], token_hash, expires)
+        link = _auth_link("/reset", token)
+        mailer.send_password_reset(
+            user.get("email") or "", link,
+            expires.isoformat(sep=" ", timespec="minutes"))
+    # Always return the same response to avoid account enumeration.
+    return {"ok": True}
+
+
+@app.post("/auth/password-reset/confirm")
+def auth_password_reset_confirm(data: PasswordResetConfirmIn):
+    token_hash = auth.session_token_hash(data.token)
+    password = auth.validate_password(data.new_password)
+    if not store.consume_password_reset(
+            token_hash, auth.hash_password(password)):
+        raise HTTPException(
+            status_code=400, detail="reset link is invalid or expired")
+    return {"ok": True}
+
+
+def _user_in_scope(actor: Dict, target: Dict) -> bool:
+    return bool(actor.get("is_superadmin")
+                or target.get("org_id") == actor.get("org_id"))
 
 
 @app.get("/users")
 def list_user_directory(request: Request):
-    auth.require_user(request)
+    user = auth.require_user(request)
     return [
         {
-            "id": user["id"],
-            "username": user["username"],
-            "display_name": user["display_name"],
-            "is_admin": user["is_admin"],
+            "id": item["id"],
+            "username": item["username"],
+            "display_name": item["display_name"],
+            "is_admin": item["is_admin"],
         }
-        for user in store.list_users()
-        if user.get("is_active", True)
+        for item in store.list_users(
+            org_id=None if user.get("is_superadmin")
+            else user.get("org_id"))
+        if item.get("is_active", True)
     ]
 
 
 @app.get("/admin/users")
 def admin_list_users(request: Request):
-    auth.require_admin(request)
-    return store.list_users()
+    actor = auth.require_admin(request)
+    return store.list_users(
+        org_id=None if actor.get("is_superadmin") else actor.get("org_id"))
+
+
+@app.get("/admin/organizations")
+def admin_list_organizations(request: Request):
+    actor = auth.require_admin(request)
+    organizations = store.list_organizations()
+    if not actor.get("is_superadmin"):
+        organizations = [
+            org for org in organizations
+            if org["org_id"] == actor.get("org_id")]
+    return organizations
+
+
+@app.post("/admin/organizations", status_code=201)
+def admin_create_organization(data: OrganizationCreateIn, request: Request):
+    actor = auth.require_admin(request)
+    if not actor.get("is_superadmin"):
+        raise HTTPException(
+            status_code=403, detail="superadmin access required")
+    if not data.name.strip():
+        raise HTTPException(status_code=400, detail="name is required")
+    return store.create_organization(data.name)
 
 
 @app.post("/admin/users", status_code=201)
 def admin_create_user(data: AdminUserCreateIn, request: Request):
-    auth.require_admin(request)
+    actor = auth.require_admin(request)
+    target_org = data.org_id or actor.get("org_id")
+    if data.org_id and not actor.get("is_superadmin"):
+        raise HTTPException(
+            status_code=403,
+            detail="only superadmins can create users in another organization")
+    if target_org and not any(
+            org["org_id"] == target_org for org in store.list_organizations()):
+        raise HTTPException(status_code=404, detail="organization not found")
     username = auth.normalize_username(data.username)
     password = auth.validate_password(data.password)
     if store.get_user_by_username(username) is not None:
@@ -1010,15 +1327,177 @@ def admin_create_user(data: AdminUserCreateIn, request: Request):
         raise HTTPException(status_code=400, detail="invalid workspace role")
     for wsid in data.workspace_ids:
         _workspace_or_404(wsid)
+        if store.get_workspace(wsid).org_id != target_org:
+            raise HTTPException(
+                status_code=400,
+                detail="workspace is outside the target organization")
     user = store.create_user(
         username=username,
         display_name=(data.display_name or username).strip(),
+        email=_clean_email(data.email),
         password_hash=auth.hash_password(password),
         is_admin=data.is_admin,
+        org_id=target_org,
     )
     for wsid in data.workspace_ids:
         store.add_workspace_member(wsid, user["id"], data.workspace_role)
     return user
+
+
+
+@app.patch("/admin/users/{user_id}")
+def admin_update_user(user_id: str, data: AdminUserUpdateIn,
+                      request: Request):
+    actor = auth.require_admin(request)
+    target = store.get_user(user_id)
+    if target is None or not _user_in_scope(actor, target):
+        raise HTTPException(status_code=404, detail="user not found")
+    if user_id == actor["id"] and (
+            data.is_active is False or data.is_admin is False):
+        raise HTTPException(
+            status_code=400, detail="you cannot deactivate or demote yourself")
+    if target["is_admin"] and (
+            data.is_active is False or data.is_admin is False):
+        admins = [u for u in store.list_users(org_id=target.get("org_id"))
+                  if u["is_admin"] and u["is_active"]]
+        if len(admins) <= 1:
+            raise HTTPException(
+                status_code=400, detail="at least one active admin is required")
+    user = store.update_user(
+        user_id,
+        display_name=data.display_name.strip()
+        if data.display_name is not None else None,
+        email=_clean_email(data.email)
+        if data.email is not None else None,
+        is_active=data.is_active,
+        is_admin=data.is_admin,
+    )
+    if data.is_active is False:
+        store.delete_user_sessions(user_id)
+    return user
+
+
+@app.post("/admin/users/{user_id}/reset-password")
+def admin_reset_password(user_id: str, data: AdminPasswordResetIn,
+                         request: Request):
+    actor = auth.require_admin(request)
+    target = store.get_user(user_id)
+    if target is None or not _user_in_scope(actor, target):
+        raise HTTPException(status_code=404, detail="user not found")
+    password = data.password
+    generated = False
+    if not password:
+        password = secrets.token_urlsafe(9)
+        generated = True
+    password = auth.validate_password(password)
+    store.set_user_password(user_id, auth.hash_password(password))
+    store.delete_user_sessions(user_id)
+    return {"ok": True, "password": password, "generated": generated}
+
+
+@app.post("/admin/users/{user_id}/reset-mfa")
+def admin_reset_mfa(user_id: str, request: Request):
+    actor = auth.require_admin(request)
+    target = store.get_user(user_id)
+    if target is None or not _user_in_scope(actor, target):
+        raise HTTPException(status_code=404, detail="user not found")
+    store.set_user_mfa_enabled(user_id, False)
+    store.delete_user_sessions(user_id)
+    return {"ok": True}
+
+
+@app.get("/admin/invitations")
+def admin_list_invitations(request: Request):
+    actor = auth.require_admin(request)
+    invitations = store.list_invitations()
+    if not actor.get("is_superadmin"):
+        invitations = [
+            item for item in invitations
+            if item.get("org_id") == actor.get("org_id")]
+    return invitations
+
+
+@app.post("/admin/invitations", status_code=201)
+def admin_create_invitation(data: InvitationCreateIn, request: Request):
+    actor = auth.require_admin(request)
+    email = _clean_email(data.email)
+    if not email:
+        raise HTTPException(status_code=400, detail="email is required")
+    if data.role not in VALID_ROLES:
+        raise HTTPException(status_code=400, detail="invalid role")
+    for wsid in data.workspace_ids:
+        _workspace_or_404(wsid)
+        if store.get_workspace(wsid).org_id != actor.get("org_id"):
+            raise HTTPException(
+                status_code=400,
+                detail="workspace is outside your organization")
+    token, token_hash = auth.new_opaque_token()
+    expires = auth.invitation_expiry()
+    invitation = store.create_invitation(
+        email, actor["id"], data.workspace_ids, data.role,
+        token_hash, expires, org_id=actor.get("org_id"))
+    link = _auth_link("/invite", token)
+    delivered = mailer.send_invitation(
+        email, link, actor.get("display_name") or actor["username"],
+        expires.isoformat(sep=" ", timespec="minutes"))
+    return {
+        "invitation": invitation,
+        "link": link,
+        "delivery": "email" if delivered else "manual",
+    }
+
+
+@app.delete("/admin/invitations/{invitation_id}", status_code=204)
+def admin_delete_invitation(invitation_id: str, request: Request):
+    actor = auth.require_admin(request)
+    invitation = next(
+        (item for item in store.list_invitations()
+         if item["id"] == invitation_id), None)
+    if invitation is None or not _user_in_scope(actor, invitation):
+        raise HTTPException(status_code=404, detail="invitation not found")
+    if not store.delete_invitation(invitation_id):
+        raise HTTPException(status_code=404, detail="invitation not found")
+    return None
+
+
+@app.get("/auth/invite/{token}")
+def get_invitation(token: str):
+    invitation = store.get_invitation(auth.session_token_hash(token))
+    if invitation is None:
+        raise HTTPException(
+            status_code=404, detail="invitation is invalid or expired")
+    return {
+        "email": invitation["email"],
+        "role": invitation["role"],
+        "workspace_ids": invitation["workspace_ids"],
+        "expires_at": invitation["expires_at"],
+    }
+
+
+@app.post("/auth/invite/accept", status_code=201)
+def accept_invitation(data: InvitationAcceptIn, response: Response):
+    token_hash = auth.session_token_hash(data.token)
+    invitation = store.get_invitation(token_hash)
+    if invitation is None:
+        raise HTTPException(
+            status_code=400, detail="invitation is invalid or expired")
+    username = auth.normalize_username(data.username)
+    password = auth.validate_password(data.password)
+    if store.get_user_by_username(username) is not None:
+        raise HTTPException(status_code=409, detail="username already exists")
+    user = store.create_user(
+        username=username,
+        display_name=(data.display_name or username).strip(),
+        email=invitation["email"],
+        password_hash=auth.hash_password(password),
+        org_id=invitation.get("org_id")
+        or store.get_or_create_default_org()["org_id"],
+    )
+    if not store.accept_invitation(token_hash, user):
+        raise HTTPException(
+            status_code=400, detail="invitation is invalid or expired")
+    auth.start_session(response, user["id"])
+    return auth.user_payload(user)
 
 
 # ---------- root ----------
@@ -1053,10 +1532,16 @@ def root():
 @app.get("/workspaces")
 def list_workspaces(request: Request):
     user = auth.require_user(request)
-    workspaces = store.list_workspaces()
-    if not user.get("is_admin"):
+    if user.get("is_superadmin"):
+        workspaces = store.list_workspaces()
+    elif user.get("is_admin"):
+        workspaces = store.list_workspaces(org_id=user.get("org_id"))
+    else:
         allowed = set(store.workspace_ids_for_user(user["id"]))
-        workspaces = [w for w in workspaces if w.wsid in allowed]
+        workspaces = [
+            w for w in store.list_workspaces()
+            if w.wsid in allowed and w.org_id == user.get("org_id")
+        ]
     return [
         _workspace_payload(w, _role_for_workspace(user, w.wsid))
         for w in workspaces
@@ -1068,11 +1553,21 @@ def create_workspace(data: WorkspaceCreateIn, request: Request):
     user = auth.require_user(request)
     if not data.name.strip():
         raise HTTPException(status_code=400, detail="name must not be empty")
+    target_org = data.org_id or user.get("org_id")
+    if data.org_id:
+        if not user.get("is_superadmin"):
+            raise HTTPException(
+                status_code=403,
+                detail="only superadmins can create workspaces in another organization")
+        if not any(org["org_id"] == data.org_id
+                   for org in store.list_organizations()):
+            raise HTTPException(status_code=404, detail="organization not found")
     workspace = store.create_workspace(Workspace(
         wsid=_new_wsid(),
         name=data.name.strip(),
         description=data.description or "",
-    ))
+        org_id=target_org,
+    ), org_id=target_org)
     store.add_workspace_member(workspace.wsid, user["id"], "owner")
     return _workspace_payload(workspace, "owner")
 
@@ -1130,7 +1625,9 @@ def add_workspace_member(wsid: str, data: MemberCreateIn,
     _require_workspace(request, wsid, "owner")
     if data.role not in VALID_ROLES:
         raise HTTPException(status_code=400, detail="invalid role")
-    if store.get_user(data.user_id) is None:
+    workspace = _workspace_or_404(wsid)
+    target_user = store.get_user(data.user_id)
+    if target_user is None or target_user.get("org_id") != workspace.org_id:
         raise HTTPException(status_code=404, detail="user not found")
     store.add_workspace_member(wsid, data.user_id, data.role)
     return next(
@@ -1418,7 +1915,16 @@ def create_project(data: ProjectCreateIn, request: Request):
     Without ``wsid`` the project is placed in the default workspace so the
     existing single-project frontend keeps working.
     """
-    project = _build_project_from_in(data)
+    user = auth.require_user(request)
+    if not data.wsid:
+        default_workspace = store.get_or_create_default_workspace(
+            user.get("org_id"))
+        data.wsid = default_workspace.wsid
+        if store.get_workspace_role(
+                default_workspace.wsid, user["id"]) is None:
+            store.add_workspace_member(
+                default_workspace.wsid, user["id"], "owner")
+    project = _build_project_from_in(data, wsid=data.wsid)
     _require_workspace(request, project.wsid, "editor")
     persisted = store.create_project(project)
     return _project_payload(persisted)
@@ -1431,8 +1937,14 @@ def list_projects(request: Request, wsid: Optional[str] = None):
     if wsid is not None:
         _require_workspace(request, wsid, "viewer")
     projects = store.list_projects(wsid=wsid)
-    if not user.get("is_admin"):
-        allowed = set(store.workspace_ids_for_user(user["id"]))
+    if not user.get("is_superadmin"):
+        if user.get("is_admin"):
+            allowed = {
+                w.wsid for w in store.list_workspaces(
+                    org_id=user.get("org_id"))
+            }
+        else:
+            allowed = set(store.workspace_ids_for_user(user["id"]))
         projects = [p for p in projects if p.wsid in allowed]
 
     summaries = []

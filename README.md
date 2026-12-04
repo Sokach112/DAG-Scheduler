@@ -29,9 +29,13 @@ and task timelines.
 
 ### Users, authentication & roles
 
-- Single-organization deployment with shared workspaces.
-- First run opens a setup screen; the first account becomes the administrator and
-  is assigned ownership of existing workspaces.
+- Multi-tenant organizations with workspace/project isolation.
+- Existing installations migrate into a **Default organization**; the first
+  setup account becomes a superadmin and is assigned ownership of existing
+  workspaces.
+- Organization admins manage users and workspaces only inside their organization;
+  superadmins can create organizations and cross-organization resources.
+- First run opens a setup screen.
 - Accounts are created by an administrator (invite-only; there is no open signup).
 - Server-side sessions use an HttpOnly, SameSite=Lax cookie; passwords are stored
   with PBKDF2-SHA256.
@@ -39,8 +43,14 @@ and task timelines.
   - **Owner**: manage workspace, members, and projects.
   - **Editor**: create/update/delete projects, checkpoints, imports.
   - **Viewer**: read, export, Gantt, reports, and checkpoints.
-- Admins can access every workspace and manage users.
+- Admins can manage users in their organization, create accounts, invite users,
+  reset passwords, disable accounts, and reset MFA.
+- Superadmins can create organizations and manage all organizations.
 - The workspace Members dialog lets owners add users and change roles.
+- Email invitations with expiring links; SMTP is optional (links can be copied).
+- Self-service password reset by email and admin-issued temporary passwords.
+- TOTP MFA with an authenticator app; admins can reset MFA for a locked-out user.
+- Generic OIDC SSO when an issuer/client is configured.
 - Durable undo queues are scoped by user ID.
 
 ### Projects
@@ -348,12 +358,48 @@ endpoints require a session cookie, except the public `/auth/status` endpoint.
 | POST | `/auth/logout` | Clear the session |
 | GET | `/auth/me` | Current user |
 | POST | `/auth/change-password` | Change the current password |
+| POST | `/auth/password-reset/request` | Request a reset link (always generic) |
+| POST | `/auth/password-reset/confirm` | Consume a reset token |
+| POST | `/auth/mfa/setup` | Generate a TOTP secret for the current user |
+| POST | `/auth/mfa/enable` | Enable MFA after verifying a code |
+| POST | `/auth/mfa/verify` | Complete a login challenge |
+| POST | `/auth/mfa/disable` | Disable MFA with the current password |
+| GET | `/auth/oidc/status` | Whether SSO is configured |
+| GET | `/auth/oidc/login` | Start OIDC authorization |
+| GET | `/auth/oidc/callback` | OIDC callback |
 | GET | `/users` | Minimal user directory for member pickers |
-| GET/POST | `/admin/users` | List or create accounts (admin only) |
+| GET/POST | `/admin/users` | List or create accounts in the actor's organization (admin only) |
+| GET/POST | `/admin/organizations` | List or create organizations (superadmin for create) |
+| PATCH | `/admin/users/{user_id}` | Update/deactivate/admin flags |
+| POST | `/admin/users/{user_id}/reset-password` | Issue a temporary password |
+| POST | `/admin/users/{user_id}/reset-mfa` | Remove MFA from a user |
+| GET/POST | `/admin/invitations` | List or create invitations |
+| DELETE | `/admin/invitations/{id}` | Revoke an invitation |
+| GET | `/auth/invite/{token}` | Public invitation metadata |
+| POST | `/auth/invite/accept` | Accept an invitation |
 | GET/POST | `/workspaces/{wsid}/members` | List or add workspace members (owner) |
 | PATCH/DELETE | `/workspaces/{wsid}/members/{user_id}` | Change role or remove member (owner) |
 
-Set `DAG_COOKIE_SECURE=1` when serving over HTTPS.
+Rate limiting applies to login, bootstrap, reset, invitation acceptance, and
+MFA verification. Auth endpoints are rate-limited per client IP.
+
+### Configuration
+
+| Variable | Purpose |
+|---|---|
+| `DAG_DATABASE_URL` | Full SQLAlchemy URL; overrides the SQLite path (e.g. `postgresql+psycopg://...`) |
+| `DAG_SCHEDULER_DB` | SQLite file path when `DAG_DATABASE_URL` is unset |
+| `DAG_ENV` | `production` enables secure cookies by default |
+| `DAG_CORS_ORIGINS` | Comma-separated allowed origins |
+| `DAG_COOKIE_SECURE` | Force `Secure` cookies (`1`/`0`) |
+| `DAG_TRUST_PROXY` | Trust `X-Forwarded-For` for rate-limit IPs |
+| `DAG_RATE_LIMIT` | Enable/disable the in-process limiter |
+| `DAG_PUBLIC_BASE_URL` | Frontend base URL used in invitation/reset links |
+| `DAG_SMTP_HOST` / `DAG_SMTP_PORT` / `DAG_SMTP_USERNAME` / `DAG_SMTP_PASSWORD` / `DAG_SMTP_FROM` | Optional email delivery |
+| `DAG_OIDC_ISSUER` / `DAG_OIDC_CLIENT_ID` / `DAG_OIDC_CLIENT_SECRET` / `DAG_OIDC_REDIRECT_URI` / `DAG_OIDC_AUTO_CREATE` | Generic OIDC SSO |
+
+When SMTP is not configured, invitation links are returned to the administrator
+to copy manually; self-service password reset requires a delivered email.
 
 ### Workspaces
 
@@ -478,6 +524,34 @@ HTTP errors are returned as:
 
 Validation errors (`422`) keep the structured Pydantic detail list.
 
+### PostgreSQL and Alembic
+
+Install the optional PostgreSQL dependencies:
+
+```bash
+pip install -e ".[api,postgres]"
+```
+
+Point the API at PostgreSQL:
+
+```bash
+export DAG_DATABASE_URL="postgresql+psycopg://user:password@host/dag_scheduler"
+export DAG_ENV=production
+uvicorn api.app:app --host 0.0.0.0 --port 8000
+```
+
+For a new database, apply the committed baseline migration:
+
+```bash
+export DAG_SKIP_INIT_DB=1   # let Alembic own the schema
+alembic upgrade head
+```
+
+The Alembic scaffold and baseline migration live in `migrations/`. For local
+SQLite, the application continues to create/upgrade its schema automatically at
+startup. Set `DAG_SKIP_INIT_DB=1` in production if migrations are managed
+separately.
+
 ## Docker
 
 The Docker image runs the backend API with SQLite on a persistent volume.
@@ -535,12 +609,18 @@ developed/served separately with Vite (or a static host after `npm run build`).
 
 ### Collaboration & persistence
 
-- **No password reset or email invite**: administrators create accounts with an
-  initial password. Password reset, email delivery, MFA, and SSO are not implemented.
-- **Single organization only**: there is one user directory; roles are per workspace,
-  not per customer/tenant.
-- **SQLite / single process**: the API assumes one process. Transient `/plan`
-  sessions live in memory and are not shared across workers.
+- **Organization UI is minimal**: superadmins can create organizations in the
+  admin dialog, but there is no organization switcher or per-organization billing.
+- **Project-level permissions** are not implemented; access is still controlled by
+  workspace roles.
+- **Rate limits are in-process**: they reset on restart and are not shared across
+  multiple API workers. Use a shared limiter for horizontal scaling.
+- **SSO/OIDC account linking** is email-based; there is no admin UI for provider
+  configuration. Set environment variables and restart the API.
+- **MFA recovery**: there are no recovery codes; an administrator can reset MFA.
+- **SQLite / single process**: the default deployment assumes one process.
+  Transient `/plan` sessions live in memory and are not shared across workers.
+  PostgreSQL is supported through `DAG_DATABASE_URL`; see the Alembic section.
 - **Merge scope**: field-level merge is available for the open project editor.
   Dashboard-only conflicts fall back to reload. Task deletions or additions on
   both sides may still require choosing a whole task.
@@ -583,8 +663,8 @@ developed/served separately with Vite (or a static host after `npm run build`).
 
 ## Roadmap
 
-- Password reset, email invitations, MFA, and SSO.
-- Multi-tenant organizations and finer-grained project permissions.
+- Finer-grained project permissions.
+- MFA recovery codes and an SSO provider configuration UI.
 - Multi-resource scheduling with capacities, shifts, and partial working hours.
 - Maintained statutory holiday datasets for more years/regions.
 - Admin holiday-data import, remote manifest sync, and automated annual update

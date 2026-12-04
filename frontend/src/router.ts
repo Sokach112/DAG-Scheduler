@@ -9,6 +9,9 @@ const router = createRouter({
     { path: '/', ...AppRoute },
     { path: '/login', ...AppRoute },
     { path: '/setup', ...AppRoute },
+    { path: '/forgot', ...AppRoute },
+    { path: '/reset', ...AppRoute },
+    { path: '/invite', ...AppRoute },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]
 })

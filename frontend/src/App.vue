@@ -3,11 +3,18 @@
     Loading…
   </div>
   <AuthView
-    v-else-if="!authUser"
-    :needsSetup="needsSetup"
+    v-else-if="!authUser || isPublicAuthRoute"
+    :mode="authMode"
+    :token="authToken"
+    :inviteEmail="inviteEmail"
+    :ssoEnabled="ssoEnabled"
     :loading="authLoading"
     :error="authError"
+    :notice="authNotice"
     @submit="handleAuthSubmit"
+    @forgot="router.push('/forgot')"
+    @sso="startSso"
+    @back="backToLogin"
   />
   <div v-else class="flex h-screen bg-[#f7f8fa] text-[#262626] font-sans">
     <Sidebar
@@ -19,6 +26,7 @@
       @home="goHome"
       @logout="logout"
       @manage-users="isAdminUsersOpen = true"
+      @security="isSecurityOpen = true"
       @select-workspace="selectWorkspace"
       @select-project="openProject"
       @new-workspace="openNewWorkspace"
@@ -243,8 +251,17 @@
       @save="handleProjectSave"
     />
 
+    <SecurityModal
+      :isOpen="isSecurityOpen"
+      :user="authUser"
+      @close="isSecurityOpen = false"
+      @updated="authUser = { ...authUser, ...$event }"
+    />
+
     <AdminUsersModal
       :isOpen="isAdminUsersOpen"
+      :workspaces="workspaces"
+      :user="authUser"
       @close="isAdminUsersOpen = false"
       @created="isAdminUsersOpen = false"
     />
@@ -288,6 +305,7 @@ import DashboardView from './components/DashboardView.vue'
 import HomeView from './components/HomeView.vue'
 import AuthView from './components/AuthView.vue'
 import AdminUsersModal from './components/AdminUsersModal.vue'
+import SecurityModal from './components/SecurityModal.vue'
 import TaskSidebar from './components/TaskSidebar.vue'
 import TaskModal from './components/TaskModal.vue'
 import ProjectModal from './components/ProjectModal.vue'
@@ -310,10 +328,27 @@ const authChecked = ref(false)
 const authLoading = ref(false)
 const authError = ref('')
 const needsSetup = ref(false)
+const inviteEmail = ref('')
+const authNotice = ref('')
+const ssoEnabled = ref(false)
+const mfaChallenge = ref('')
 
 const route = useRoute()
 const router = useRouter()
 let skipRouteLoad = false
+
+const isPublicAuthRoute = computed(() =>
+  ['/forgot', '/reset', '/invite'].includes(route.path))
+const authToken = computed(() =>
+  typeof route.query.token === 'string' ? route.query.token : '')
+const authMode = computed(() => {
+  if (mfaChallenge.value) return 'mfa'
+  if (route.path === '/setup') return 'setup'
+  if (route.path === '/invite') return 'invite'
+  if (route.path === '/reset') return 'reset'
+  if (route.path === '/forgot') return 'forgot'
+  return 'login'
+})
 
 const workspaces = ref<any[]>([])
 const workspaceProjects = ref<any[]>([])
@@ -370,6 +405,7 @@ const editingProjectData = ref<any>(null)
 const isTeamModalOpen = ref(false)
 const isHistoryModalOpen = ref(false)
 const isAdminUsersOpen = ref(false)
+const isSecurityOpen = ref(false)
 const projectRevisions = ref<any[]>([])
 const historyLoading = ref(false)
 
@@ -1078,40 +1114,80 @@ const handleDashboardChanged = async () => {
   }
 }
 
+const loadAuthMeta = async () => {
+  try {
+    const [sso, status] = await Promise.all([
+      fetch('/api/auth/oidc/status'),
+      fetch('/api/auth/status')
+    ])
+    if (sso.ok) ssoEnabled.value = Boolean((await sso.json()).enabled)
+    if (status.ok) {
+      const body = await status.json()
+      needsSetup.value = Boolean(body.needs_setup)
+    }
+  } catch { /* non-critical */ }
+}
+
+const loadInviteInfo = async () => {
+  inviteEmail.value = ''
+  authError.value = ''
+  if (!authToken.value) {
+    authError.value = 'Invitation token is missing.'
+    return
+  }
+  try {
+    const res = await fetch(
+      `/api/auth/invite/${encodeURIComponent(authToken.value)}`)
+    if (!res.ok) throw new Error(await readApiError(res))
+    const body = await res.json()
+    inviteEmail.value = body.email || ''
+  } catch (error) {
+    authError.value = errorMessage(error)
+  }
+}
+
 const checkAuth = async () => {
   authLoading.value = true
   authError.value = ''
+  authNotice.value = ''
   try {
+    await loadAuthMeta()
+    if (typeof route.query.sso_error === 'string') {
+      authError.value = route.query.sso_error === 'no_account'
+        ? 'No account exists for that SSO identity.'
+        : 'SSO sign-in failed. Try again or use a password.'
+    }
     const me = await fetch('/api/auth/me')
     if (me.ok) {
       authUser.value = await me.json()
       needsSetup.value = false
-      if (route.path === '/login' || route.path === '/setup') {
+      if (isPublicAuthRoute.value || route.path === '/login'
+          || route.path === '/setup') {
         const redirect = typeof route.query.redirect === 'string'
           ? route.query.redirect : '/'
         skipRouteLoad = true
         await router.replace(redirect || '/')
       }
       await loadFromUrl()
-    } else {
-      authUser.value = null
-      const status = await fetch('/api/auth/status')
-      let setup = false
-      if (status.ok) {
-        const body = await status.json()
-        setup = Boolean(body.needs_setup)
-        needsSetup.value = setup
-      }
-      const desired = setup ? '/setup' : '/login'
-      if (route.path !== desired) {
-        const redirect = (route.path === '/login' || route.path === '/setup')
-          ? '' : route.fullPath
-        skipRouteLoad = true
-        await router.replace({
-          path: desired,
-          query: redirect && redirect !== '/' ? { redirect } : {}
-        })
-      }
+      return
+    }
+
+    authUser.value = null
+    if (route.path === '/invite') {
+      await loadInviteInfo()
+      return
+    }
+    if (isPublicAuthRoute.value) return
+
+    const desired = needsSetup.value ? '/setup' : '/login'
+    if (route.path !== desired) {
+      const redirect = (route.path === '/login' || route.path === '/setup')
+        ? '' : route.fullPath
+      skipRouteLoad = true
+      await router.replace({
+        path: desired,
+        query: redirect && redirect !== '/' ? { redirect } : {}
+      })
     }
   } catch (error) {
     authError.value = errorMessage(error)
@@ -1121,10 +1197,92 @@ const checkAuth = async () => {
   }
 }
 
+const backToLogin = () => {
+  mfaChallenge.value = ''
+  authNotice.value = ''
+  void router.push('/login')
+}
+
+const startSso = () => {
+  const redirect = typeof route.query.redirect === 'string'
+    ? route.query.redirect : '/'
+  window.location.href =
+    `/api/auth/oidc/login?redirect=${encodeURIComponent(redirect)}`
+}
+
 const handleAuthSubmit = async (payload: any) => {
   authLoading.value = true
   authError.value = ''
+  authNotice.value = ''
   try {
+    if (authMode.value === 'mfa') {
+      const res = await fetch('/api/auth/mfa/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          challenge_token: mfaChallenge.value,
+          code: payload.code
+        })
+      })
+      if (!res.ok) throw new Error(await readApiError(res))
+      authUser.value = await res.json()
+      mfaChallenge.value = ''
+      needsSetup.value = false
+      const redirect = typeof route.query.redirect === 'string'
+        ? route.query.redirect : '/'
+      skipRouteLoad = true
+      await router.replace(redirect || '/')
+      await loadFromUrl()
+      return
+    }
+
+    if (authMode.value === 'forgot') {
+      const res = await fetch('/api/auth/password-reset/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: payload.identifier })
+      })
+      if (!res.ok) throw new Error(await readApiError(res))
+      authNotice.value = 'If an account matches, a reset link has been sent.'
+      return
+    }
+
+    if (authMode.value === 'reset') {
+      const res = await fetch('/api/auth/password-reset/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: authToken.value,
+          new_password: payload.password
+        })
+      })
+      if (!res.ok) throw new Error(await readApiError(res))
+      authNotice.value = 'Password updated. You can sign in now.'
+      skipRouteLoad = true
+      await router.replace('/login')
+      return
+    }
+
+    if (authMode.value === 'invite') {
+      const res = await fetch('/api/auth/invite/accept', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: authToken.value,
+          username: payload.username,
+          display_name: payload.displayName,
+          password: payload.password
+        })
+      })
+      if (!res.ok) throw new Error(await readApiError(res))
+      authUser.value = await res.json()
+      needsSetup.value = false
+      skipRouteLoad = true
+      await router.replace('/')
+      await loadFromUrl()
+      return
+    }
+
     const endpoint = needsSetup.value ? '/api/auth/bootstrap' : '/api/auth/login'
     const body = needsSetup.value
       ? {
@@ -1139,7 +1297,12 @@ const handleAuthSubmit = async (payload: any) => {
       body: JSON.stringify(body)
     })
     if (!res.ok) throw new Error(await readApiError(res))
-    authUser.value = await res.json()
+    const result = await res.json()
+    if (result.mfa_required) {
+      mfaChallenge.value = result.challenge_token
+      return
+    }
+    authUser.value = result
     needsSetup.value = false
     const redirect = typeof route.query.redirect === 'string'
       ? route.query.redirect : '/'
@@ -1161,6 +1324,9 @@ const logout = async () => {
   authUser.value = null
   authChecked.value = true
   needsSetup.value = false
+  mfaChallenge.value = ''
+  inviteEmail.value = ''
+  authNotice.value = ''
   activeWorkspaceId.value = null
   activeProjectId.value = null
   currentProject.value = null
@@ -1240,7 +1406,11 @@ watch(() => route.fullPath, () => {
     return
   }
   if (!authUser.value) return
-  if (route.path === '/login' || route.path === '/setup') {
+  if (['/login', '/setup', '/forgot', '/reset', '/invite'].includes(route.path)) {
+    if (route.path === '/invite' && !authUser.value) {
+      void loadInviteInfo()
+      return
+    }
     skipRouteLoad = true
     void router.replace('/')
     return
