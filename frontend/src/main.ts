@@ -1,6 +1,11 @@
 import '/node_modules/frappe-gantt/dist/frappe-gantt.css'
-import { createApp } from 'vue'
+import { createApp, h } from 'vue'
+import { RouterView } from 'vue-router'
 import './style.css'
-import App from './App.vue'
+import router from './router'
 
-createApp(App).mount('#app')
+const Root = {
+  render: () => h(RouterView)
+}
+
+createApp(Root).use(router).mount('#app')

@@ -280,6 +280,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, BarChart2, ChevronLeft, Download, Edit2, GitGraph, History, Save, Users } from 'lucide-vue-next'
 
 import Sidebar from './components/Sidebar.vue'
@@ -309,6 +310,10 @@ const authChecked = ref(false)
 const authLoading = ref(false)
 const authError = ref('')
 const needsSetup = ref(false)
+
+const route = useRoute()
+const router = useRouter()
+let skipRouteLoad = false
 
 const workspaces = ref<any[]>([])
 const workspaceProjects = ref<any[]>([])
@@ -381,6 +386,11 @@ const readApiError = async (res: Response) => {
   if (res.status === 401 && authUser.value) {
     authUser.value = null
     globalError.value = 'Your session expired. Please sign in again.'
+    skipRouteLoad = true
+    void router.replace({
+      path: '/login',
+      query: route.path === '/login' ? {} : { redirect: route.fullPath }
+    })
   }
   try {
     const body = await res.json()
@@ -394,16 +404,19 @@ const readApiError = async (res: Response) => {
 }
 
 const urlFor = (wsid: string | null, prid: string | null) => {
-  const params = new URLSearchParams()
-  if (wsid) params.set('wsid', wsid)
-  if (prid) params.set('prid', prid)
-  const query = params.toString()
-  return query ? `/?${query}` : '/'
+  const query: Record<string, string> = {}
+  if (wsid) query.wsid = wsid
+  if (prid) query.prid = prid
+  return { path: '/', query }
 }
 
 const pushUrl = () => {
-  window.history.pushState(
-    {}, '', urlFor(activeWorkspaceId.value, activeProjectId.value))
+  if (!authUser.value) return
+  const target = router.resolve(
+    urlFor(activeWorkspaceId.value, activeProjectId.value)).fullPath
+  if (target === route.fullPath) return
+  skipRouteLoad = true
+  void router.push(target)
 }
 
 const loadHolidayCoverage = async () => {
@@ -1073,13 +1086,31 @@ const checkAuth = async () => {
     if (me.ok) {
       authUser.value = await me.json()
       needsSetup.value = false
+      if (route.path === '/login' || route.path === '/setup') {
+        const redirect = typeof route.query.redirect === 'string'
+          ? route.query.redirect : '/'
+        skipRouteLoad = true
+        await router.replace(redirect || '/')
+      }
       await loadFromUrl()
     } else {
       authUser.value = null
       const status = await fetch('/api/auth/status')
+      let setup = false
       if (status.ok) {
         const body = await status.json()
-        needsSetup.value = Boolean(body.needs_setup)
+        setup = Boolean(body.needs_setup)
+        needsSetup.value = setup
+      }
+      const desired = setup ? '/setup' : '/login'
+      if (route.path !== desired) {
+        const redirect = (route.path === '/login' || route.path === '/setup')
+          ? '' : route.fullPath
+        skipRouteLoad = true
+        await router.replace({
+          path: desired,
+          query: redirect && redirect !== '/' ? { redirect } : {}
+        })
       }
     }
   } catch (error) {
@@ -1110,6 +1141,10 @@ const handleAuthSubmit = async (payload: any) => {
     if (!res.ok) throw new Error(await readApiError(res))
     authUser.value = await res.json()
     needsSetup.value = false
+    const redirect = typeof route.query.redirect === 'string'
+      ? route.query.redirect : '/'
+    skipRouteLoad = true
+    await router.replace(redirect || '/')
     await loadFromUrl()
   } catch (error) {
     authError.value = errorMessage(error)
@@ -1133,7 +1168,8 @@ const logout = async () => {
   workspaces.value = []
   tasks.value = []
   resetEditor()
-  window.history.replaceState({}, '', '/')
+  skipRouteLoad = true
+  await router.replace('/login')
 }
 
 const loadFromUrl = async () => {
@@ -1145,12 +1181,13 @@ const loadFromUrl = async () => {
     }
     await loadWorkspaces()
 
-    const params = new URLSearchParams(window.location.search)
-    const urlWsid = params.get('wsid')
+    const urlWsid = typeof route.query.wsid === 'string'
+      ? route.query.wsid : null
     const validWsid = workspaces.value.some(w => w.wsid === urlWsid)
       ? urlWsid
       : null
-    const prid = params.get('prid')
+    const prid = typeof route.query.prid === 'string'
+      ? route.query.prid : null
 
     activeWorkspaceId.value = null
     activeProjectId.value = null
@@ -1166,8 +1203,16 @@ const loadFromUrl = async () => {
       await refreshWorkspaceProjects()
     }
 
-    window.history.replaceState(
-      {}, '', urlFor(activeWorkspaceId.value, activeProjectId.value))
+    const canonical = urlFor(
+      activeWorkspaceId.value, activeProjectId.value)
+    const currentQuery = {
+      ...(route.query.wsid ? { wsid: String(route.query.wsid) } : {}),
+      ...(route.query.prid ? { prid: String(route.query.prid) } : {})
+    }
+    if (JSON.stringify(canonical.query) !== JSON.stringify(currentQuery)) {
+      skipRouteLoad = true
+      await router.replace(canonical)
+    }
   } catch (error) {
     globalError.value = errorMessage(error)
   }
@@ -1189,14 +1234,26 @@ const onHistoryKeydown = (event: KeyboardEvent) => {
   }
 }
 
+watch(() => route.fullPath, () => {
+  if (skipRouteLoad) {
+    skipRouteLoad = false
+    return
+  }
+  if (!authUser.value) return
+  if (route.path === '/login' || route.path === '/setup') {
+    skipRouteLoad = true
+    void router.replace('/')
+    return
+  }
+  void loadFromUrl()
+})
+
 onMounted(() => {
-  window.addEventListener('popstate', loadFromUrl)
   window.addEventListener('keydown', onHistoryKeydown)
   checkAuth()
 })
 
 onUnmounted(() => {
-  window.removeEventListener('popstate', loadFromUrl)
   window.removeEventListener('keydown', onHistoryKeydown)
 })
 

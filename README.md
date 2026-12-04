@@ -24,6 +24,8 @@ and task timelines.
   combobox in the project dashboard and the Edit Project modal.
 - Unknown workspace names are rejected with a red **“Workspace not found”** warning.
 - Deep-link routing: `?wsid=<workspace-id>` and `?wsid=<workspace-id>&prid=<project-id>`.
+- Vue Router paths `/`, `/login`, `/setup`; unauthenticated deep links redirect to
+  login and return after authentication.
 
 ### Users, authentication & roles
 
@@ -537,8 +539,6 @@ developed/served separately with Vite (or a static host after `npm run build`).
   initial password. Password reset, email delivery, MFA, and SSO are not implemented.
 - **Single organization only**: there is one user directory; roles are per workspace,
   not per customer/tenant.
-- **Login routing is an app-level auth gate**: the frontend does not use Vue Router
-  yet; deep links survive login, but there is no separate `/login` URL.
 - **SQLite / single process**: the API assumes one process. Transient `/plan`
   sessions live in memory and are not shared across workers.
 - **Merge scope**: field-level merge is available for the open project editor.
