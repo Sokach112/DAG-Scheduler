@@ -24,6 +24,9 @@
       :activeWorkspaceId="activeWorkspaceId"
       :activeProjectId="activeProjectId"
       :user="authUser"
+      :organizations="organizations"
+      :activeOrgId="authUser?.active_org_id || authUser?.org_id || null"
+      @switch-org="switchOrganization"
       @home="goHome"
       @logout="logout"
       @manage-users="isAdminUsersOpen = true"
@@ -78,6 +81,10 @@
             </button>
             <button @click="exportProject" class="text-gray-400 hover:text-blue-600 p-1 shrink-0" title="Export project JSON">
               <Download class="w-4 h-4" />
+            </button>
+            <button @click="isProjectMembersOpen = true" class="text-xs text-gray-500 hover:text-blue-600 flex items-center gap-1 px-2 py-1 rounded hover:bg-blue-50 shrink-0" title="Project members">
+              <Users class="w-3.5 h-3.5" />
+              Members
             </button>
             <button v-if="workerMode === 'team'" @click="openTeamModal" class="text-xs text-gray-500 hover:text-blue-600 flex items-center gap-1 px-2 py-1 rounded hover:bg-blue-50 shrink-0" title="Edit team members">
               <Users class="w-3.5 h-3.5" />
@@ -252,6 +259,13 @@
       @save="handleProjectSave"
     />
 
+    <ProjectMembersModal
+      :isOpen="isProjectMembersOpen"
+      :prid="activeProjectId"
+      @close="isProjectMembersOpen = false"
+      @changed="runSchedule(false)"
+    />
+
     <SecurityModal
       :isOpen="isSecurityOpen"
       :user="authUser"
@@ -307,6 +321,7 @@ import HomeView from './components/HomeView.vue'
 import AuthView from './components/AuthView.vue'
 import AdminUsersModal from './components/AdminUsersModal.vue'
 import SecurityModal from './components/SecurityModal.vue'
+import ProjectMembersModal from './components/ProjectMembersModal.vue'
 import TaskSidebar from './components/TaskSidebar.vue'
 import TaskModal from './components/TaskModal.vue'
 import ProjectModal from './components/ProjectModal.vue'
@@ -326,6 +341,7 @@ import { downloadFromUrl } from './utils/download'
 import { apiUrl } from './api'
 
 const authUser = ref<any>(null)
+const organizations = ref<any[]>([])
 const authChecked = ref(false)
 const authLoading = ref(false)
 const authError = ref('')
@@ -408,6 +424,7 @@ const editingProjectData = ref<any>(null)
 const isTeamModalOpen = ref(false)
 const isHistoryModalOpen = ref(false)
 const isAdminUsersOpen = ref(false)
+const isProjectMembersOpen = ref(false)
 const isSecurityOpen = ref(false)
 const projectRevisions = ref<any[]>([])
 const historyLoading = ref(false)
@@ -1131,6 +1148,31 @@ const handleDashboardChanged = async () => {
   }
 }
 
+const loadOrganizations = async () => {
+  try {
+    const res = await fetch('/api/organizations')
+    if (res.ok) organizations.value = await res.json()
+  } catch { /* non-critical */ }
+}
+
+const switchOrganization = async (orgId: string) => {
+  if (!orgId || orgId === (authUser.value?.active_org_id || authUser.value?.org_id)) return
+  try {
+    const res = await fetch('/api/auth/organization', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ org_id: orgId })
+    })
+    if (!res.ok) throw new Error(await readApiError(res))
+    authUser.value = await res.json()
+    skipRouteLoad = true
+    await router.replace('/')
+    await loadFromUrl()
+  } catch (error) {
+    globalError.value = errorMessage(error)
+  }
+}
+
 const loadAuthMeta = async () => {
   try {
     const [sso, status] = await Promise.all([
@@ -1178,6 +1220,7 @@ const checkAuth = async () => {
     const me = await fetch('/api/auth/me')
     if (me.ok) {
       authUser.value = await me.json()
+      await loadOrganizations()
       needsSetup.value = false
       if (isPublicAuthRoute.value || route.path === '/login'
           || route.path === '/setup') {
@@ -1244,6 +1287,7 @@ const handleAuthSubmit = async (payload: any) => {
       })
       if (!res.ok) throw new Error(await readApiError(res))
       authUser.value = await readJsonResponse(res, 'MFA verification')
+      await loadOrganizations()
       mfaChallenge.value = ''
       needsSetup.value = false
       const redirect = typeof route.query.redirect === 'string'
@@ -1294,6 +1338,7 @@ const handleAuthSubmit = async (payload: any) => {
       })
       if (!res.ok) throw new Error(await readApiError(res))
       authUser.value = await readJsonResponse(res, 'Invitation acceptance')
+      await loadOrganizations()
       needsSetup.value = false
       skipRouteLoad = true
       await router.replace('/')
@@ -1351,6 +1396,7 @@ const logout = async () => {
   currentProject.value = null
   workspaceProjects.value = []
   workspaces.value = []
+  organizations.value = []
   tasks.value = []
   resetEditor()
   skipRouteLoad = true

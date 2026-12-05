@@ -291,6 +291,12 @@ def test_organization_isolation(client):
         "/admin/organizations", json={"name": "Tenant B"})
     assert org.status_code == 201, org.text
     org_id = org.json()["org_id"]
+    organizations = client.get("/organizations").json()
+    default_org_id = next(
+        item["org_id"] for item in organizations if item["org_id"] != org_id)
+    switched = client.post(
+        "/auth/organization", json={"org_id": org_id})
+    assert switched.status_code == 200, switched.text
 
     created_admin = client.post("/admin/users", json={
         "username": "tenantbadmin",
@@ -324,10 +330,18 @@ def test_organization_isolation(client):
     assert [w["wsid"] for w in tenant_workspaces] == [tenant_ws["wsid"]]
     assert tenant_admin.get("/admin/users").json()[0]["org_id"] == org_id
 
-    # Superadmin sees both organizations.
-    all_workspaces = client.get("/workspaces").json()
-    assert tenant_ws["wsid"] in {w["wsid"] for w in all_workspaces}
-    assert default_ws["wsid"] in {w["wsid"] for w in all_workspaces}
+    # Superadmin organization listing includes both organizations; workspace
+    # listing follows the active organization.
+    listed_orgs = {
+        item["org_id"] for item in client.get("/organizations").json()}
+    assert {default_org_id, org_id} <= listed_orgs
+    active_workspaces = client.get("/workspaces").json()
+    assert tenant_ws["wsid"] in {w["wsid"] for w in active_workspaces}
+    restored = client.post(
+        "/auth/organization", json={"org_id": default_org_id})
+    assert restored.status_code == 200
+    default_workspaces = client.get("/workspaces").json()
+    assert default_ws["wsid"] in {w["wsid"] for w in default_workspaces}
 
     # Cross-org workspace access is denied even for an org admin.
     assert tenant_admin.get(
@@ -346,3 +360,58 @@ def test_organization_isolation(client):
     }
     assert "testadmin" not in tenant_users
     assert "testadmin" in default_users
+
+
+def test_project_level_permissions(client):
+    workspace = client.post(
+        "/workspaces", json={"name": "Project ACL"}).json()
+    project = client.post("/projects", json={
+        "wsid": workspace["wsid"],
+        "title": "Shared project",
+        "events": [],
+    }).json()
+
+    workspace_viewer = make_user(client, "projectviewer")
+    direct_editor = make_user(client, "projectdirect")
+    add_member(client, workspace["wsid"], workspace_viewer["id"], "viewer")
+
+    viewer = login("projectviewer", "user-password-123")
+    direct = login("projectdirect", "user-password-123")
+
+    # A direct project editor can edit a project without a workspace role.
+    assert client.post(
+        f"/projects/{project['prid']}/members",
+        json={"user_id": direct_editor["id"], "role": "editor"},
+    ).status_code == 201
+    assert direct.get(f"/projects/{project['prid']}").status_code == 200
+    assert direct.get(f"/workspaces/{workspace['wsid']}").status_code == 403
+    listed = direct.get("/projects").json()
+    assert project["prid"] in {item["prid"] for item in listed}
+    assert direct.put(
+        f"/projects/{project['prid']}",
+        json={"title": "Direct edited", "version": project["version"]},
+    ).status_code == 200
+
+    # A workspace viewer is read-only until granted project editor.
+    assert viewer.put(
+        f"/projects/{project['prid']}",
+        json={"title": "Denied", "version": 2},
+    ).status_code == 403
+    assert client.post(
+        f"/projects/{project['prid']}/members",
+        json={"user_id": workspace_viewer["id"], "role": "editor"},
+    ).status_code == 201
+    assert viewer.put(
+        f"/projects/{project['prid']}",
+        json={"title": "Viewer elevated", "version": 2},
+    ).status_code == 200
+
+    # Workspace viewers cannot manage the project ACL.
+    assert viewer.post(
+        f"/projects/{project['prid']}/members",
+        json={"user_id": direct_editor["id"], "role": "viewer"},
+    ).status_code == 403
+
+    members = client.get(f"/projects/{project['prid']}/members").json()
+    assert {item["id"] for item in members} >= {
+        direct_editor["id"], workspace_viewer["id"]}

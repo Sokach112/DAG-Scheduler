@@ -151,6 +151,17 @@
           <p class="text-[10px] text-gray-400 truncate">
             {{ user?.is_admin ? 'Administrator' : '@' + (user?.username || '') }}
           </p>
+          <select
+            v-if="organizations.length > 1"
+            :value="activeOrgId || ''"
+            @change="onOrgChange"
+            class="mt-1 w-full text-[10px] bg-white border border-gray-200 rounded px-1 py-0.5 text-gray-500"
+            title="Active organization"
+          >
+            <option v-for="org in organizations" :key="org.org_id" :value="org.org_id">
+              {{ org.name }}
+            </option>
+          </select>
         </div>
         <button
           @click="$emit('security')"
@@ -197,9 +208,15 @@ const emit = defineEmits([
   'logout',
   'manage-users',
   'security',
+  'switch-org',
 ])
 
 const draggedProject = ref<any>(null)
+
+const onOrgChange = (event: Event) => {
+  const value = (event.target as HTMLSelectElement).value
+  if (value) emit('switch-org', value)
+}
 const dragOverWsid = ref<string | null>(null)
 
 const onProjectDragStart = (project: any, event: DragEvent) => {
@@ -241,6 +258,8 @@ defineProps<{
   activeWorkspaceId: string | null
   activeProjectId: string | null
   user: any
+  organizations: any[]
+  activeOrgId: string | null
 }>()
 
 </script>

@@ -74,10 +74,12 @@ def session_expiry() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=SESSION_DAYS)
 
 
-def start_session(response: Response, user_id: str) -> None:
+def start_session(response: Response, user_id: str,
+                  active_org_id: Optional[str] = None) -> None:
     token = secrets.token_urlsafe(32)
     store.create_session(
-        user_id, session_token_hash(token), session_expiry())
+        user_id, session_token_hash(token), session_expiry(),
+        active_org_id=active_org_id)
     secure = config.COOKIE_SECURE
     response.set_cookie(
         key=SESSION_COOKIE,
@@ -132,6 +134,7 @@ def user_payload(user: Dict) -> Dict:
         "is_admin": bool(user["is_admin"]),
         "is_superadmin": bool(user.get("is_superadmin")),
         "org_id": user.get("org_id"),
+        "active_org_id": user.get("active_org_id") or user.get("org_id"),
         "mfa_enabled": bool(user.get("mfa_enabled")),
     }
 

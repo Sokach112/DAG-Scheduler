@@ -69,7 +69,7 @@ RATE_LIMITS = {
     "/auth/mfa/verify": (10, config.RATE_LIMIT_WINDOW_SECONDS),
 }
 AUTH_PREFIXES = ("/workspaces", "/projects", "/plans", "/plan",
-                 "/holidays", "/admin", "/users")
+                 "/holidays", "/admin", "/users", "/organizations")
 
 
 def _client_ip(request: Request) -> str:
@@ -215,6 +215,10 @@ class MfaDisableIn(BaseModel):
     password: str
 
 
+class OrganizationSwitchIn(BaseModel):
+    org_id: str
+
+
 class AdminUserCreateIn(BaseModel):
     username: str
     display_name: str = ""
@@ -265,6 +269,15 @@ class MemberCreateIn(BaseModel):
 
 
 class MemberUpdateIn(BaseModel):
+    role: str
+
+
+class ProjectMemberIn(BaseModel):
+    user_id: str
+    role: str = "viewer"
+
+
+class ProjectMemberUpdateIn(BaseModel):
     role: str
 
 
@@ -676,9 +689,12 @@ def _role_for_workspace(user: Dict, wsid: str) -> Optional[str]:
     workspace = store.get_workspace(wsid)
     if workspace is None:
         return None
+    active_org = user.get("active_org_id") or user.get("org_id")
+    if workspace.org_id != active_org:
+        return None
     if user.get("is_superadmin"):
         return "owner"
-    if user.get("is_admin") and workspace.org_id == user.get("org_id"):
+    if user.get("is_admin"):
         return "owner"
     role = store.get_workspace_role(wsid, user["id"])
     return role
@@ -696,15 +712,42 @@ def _require_workspace(request: Request, wsid: str,
     return user
 
 
+def _role_for_project(user: Dict, project: Project) -> Optional[str]:
+    workspace = store.get_workspace(project.wsid)
+    active_org = user.get("active_org_id") or user.get("org_id")
+    if workspace is None or workspace.org_id != active_org:
+        return None
+    workspace_role = _role_for_workspace(user, project.wsid)
+    project_role = store.get_project_role(project.prid, user["id"])
+    if workspace_role in {"owner", "editor"}:
+        return workspace_role
+    if project_role == "editor":
+        return "editor"
+    if project_role == "viewer":
+        return "viewer"
+    return workspace_role
+
+
 def _require_project(request: Request, prid: str,
                      minimum: str = "viewer") -> Project:
     user = auth.require_user(request)
     project = _project_or_404(prid)
-    role = _role_for_workspace(user, project.wsid)
+    role = _role_for_project(user, project)
     if role is None or ROLE_RANK.get(role, 0) < ROLE_RANK[minimum]:
         raise HTTPException(
             status_code=403,
             detail="you do not have access to this project")
+    return project
+
+
+def _require_project_admin(request: Request, prid: str) -> Project:
+    user = auth.require_user(request)
+    project = _project_or_404(prid)
+    role = _role_for_workspace(user, project.wsid)
+    if role not in {"owner", "editor"}:
+        raise HTTPException(
+            status_code=403,
+            detail="workspace editor access is required to manage project members")
     return project
 
 
@@ -986,8 +1029,10 @@ def _workspace_import(blob: bytes, strategy: str = "cancel",
         wsid=target_wsid,
         name=str(name)[:120] or "Imported workspace",
         description=str(description)[:2000],
-        org_id=user.get("org_id") if user else None,
-    ), org_id=user.get("org_id") if user else None)
+        org_id=(user.get("active_org_id") or user.get("org_id"))
+        if user else None,
+    ), org_id=(user.get("active_org_id") or user.get("org_id"))
+    if user else None)
     if user is not None:
         store.add_workspace_member(workspace.wsid, user["id"], "owner")
 
@@ -1105,6 +1150,43 @@ async def oidc_callback(code: Optional[str] = None,
     response = RedirectResponse(f"{config.PUBLIC_BASE_URL}{target}")
     auth.start_session(response, record["id"])
     return response
+
+
+@app.get("/organizations")
+def list_organizations(request: Request):
+    user = auth.require_user(request)
+    organizations = store.list_organizations()
+    if user.get("is_superadmin"):
+        return organizations
+    allowed = set(store.org_ids_for_user(user["id"]))
+    if user.get("org_id"):
+        allowed.add(user["org_id"])
+    return [org for org in organizations if org["org_id"] in allowed]
+
+
+@app.post("/auth/organization")
+def switch_organization(data: OrganizationSwitchIn, request: Request):
+    user = auth.require_user(request)
+    org = next(
+        (item for item in store.list_organizations()
+         if item["org_id"] == data.org_id), None)
+    if org is None:
+        raise HTTPException(status_code=404, detail="organization not found")
+    if not user.get("is_superadmin"):
+        allowed = set(store.org_ids_for_user(user["id"]))
+        if user.get("org_id"):
+            allowed.add(user["org_id"])
+        if data.org_id not in allowed:
+            raise HTTPException(
+                status_code=403,
+                detail="you are not a member of this organization")
+    token = request.cookies.get(auth.SESSION_COOKIE)
+    if not token or not store.update_session_org(
+            auth.session_token_hash(token), data.org_id):
+        raise HTTPException(status_code=401, detail="session expired")
+    updated = auth.current_user(request) or user
+    updated = {**updated, "active_org_id": data.org_id}
+    return auth.user_payload(updated)
 
 
 @app.get("/auth/status")
@@ -1276,8 +1358,9 @@ def auth_password_reset_confirm(data: PasswordResetConfirmIn):
 
 
 def _user_in_scope(actor: Dict, target: Dict) -> bool:
-    return bool(actor.get("is_superadmin")
-                or target.get("org_id") == actor.get("org_id"))
+    return bool(
+        target.get("org_id") == (
+            actor.get("active_org_id") or actor.get("org_id")))
 
 
 @app.get("/users")
@@ -1291,8 +1374,7 @@ def list_user_directory(request: Request):
             "is_admin": item["is_admin"],
         }
         for item in store.list_users(
-            org_id=None if user.get("is_superadmin")
-            else user.get("org_id"))
+            org_id=user.get("active_org_id") or user.get("org_id"))
         if item.get("is_active", True)
     ]
 
@@ -1301,7 +1383,7 @@ def list_user_directory(request: Request):
 def admin_list_users(request: Request):
     actor = auth.require_admin(request)
     return store.list_users(
-        org_id=None if actor.get("is_superadmin") else actor.get("org_id"))
+        org_id=actor.get("active_org_id") or actor.get("org_id"))
 
 
 @app.get("/admin/organizations")
@@ -1323,7 +1405,9 @@ def admin_create_organization(data: OrganizationCreateIn, request: Request):
             status_code=403, detail="superadmin access required")
     if not data.name.strip():
         raise HTTPException(status_code=400, detail="name is required")
-    return store.create_organization(data.name)
+    org = store.create_organization(data.name)
+    store.add_org_member(org["org_id"], actor["id"], "owner")
+    return org
 
 
 @app.post("/admin/users", status_code=201)
@@ -1445,7 +1529,8 @@ def admin_create_invitation(data: InvitationCreateIn, request: Request):
         raise HTTPException(status_code=400, detail="invalid role")
     for wsid in data.workspace_ids:
         _workspace_or_404(wsid)
-        if store.get_workspace(wsid).org_id != actor.get("org_id"):
+        if store.get_workspace(wsid).org_id != (
+                actor.get("active_org_id") or actor.get("org_id")):
             raise HTTPException(
                 status_code=400,
                 detail="workspace is outside your organization")
@@ -1453,7 +1538,8 @@ def admin_create_invitation(data: InvitationCreateIn, request: Request):
     expires = auth.invitation_expiry()
     invitation = store.create_invitation(
         email, actor["id"], data.workspace_ids, data.role,
-        token_hash, expires, org_id=actor.get("org_id"))
+        token_hash, expires,
+        org_id=actor.get("active_org_id") or actor.get("org_id"))
     link = _auth_link("/invite", token)
     delivered = mailer.send_invitation(
         email, link, actor.get("display_name") or actor["username"],
@@ -1550,15 +1636,14 @@ def root():
 @app.get("/workspaces")
 def list_workspaces(request: Request):
     user = auth.require_user(request)
-    if user.get("is_superadmin"):
-        workspaces = store.list_workspaces()
-    elif user.get("is_admin"):
-        workspaces = store.list_workspaces(org_id=user.get("org_id"))
+    active_org = user.get("active_org_id") or user.get("org_id")
+    if user.get("is_superadmin") or user.get("is_admin"):
+        workspaces = store.list_workspaces(org_id=active_org)
     else:
         allowed = set(store.workspace_ids_for_user(user["id"]))
         workspaces = [
-            w for w in store.list_workspaces()
-            if w.wsid in allowed and w.org_id == user.get("org_id")
+            w for w in store.list_workspaces(org_id=active_org)
+            if w.wsid in allowed
         ]
     return [
         _workspace_payload(w, _role_for_workspace(user, w.wsid))
@@ -1571,7 +1656,7 @@ def create_workspace(data: WorkspaceCreateIn, request: Request):
     user = auth.require_user(request)
     if not data.name.strip():
         raise HTTPException(status_code=400, detail="name must not be empty")
-    target_org = data.org_id or user.get("org_id")
+    target_org = data.org_id or user.get("active_org_id") or user.get("org_id")
     if data.org_id:
         if not user.get("is_superadmin"):
             raise HTTPException(
@@ -1936,7 +2021,7 @@ def create_project(data: ProjectCreateIn, request: Request):
     user = auth.require_user(request)
     if not data.wsid:
         default_workspace = store.get_or_create_default_workspace(
-            user.get("org_id"))
+            user.get("active_org_id") or user.get("org_id"))
         data.wsid = default_workspace.wsid
         if store.get_workspace_role(
                 default_workspace.wsid, user["id"]) is None:
@@ -1955,15 +2040,24 @@ def list_projects(request: Request, wsid: Optional[str] = None):
     if wsid is not None:
         _require_workspace(request, wsid, "viewer")
     projects = store.list_projects(wsid=wsid)
-    if not user.get("is_superadmin"):
-        if user.get("is_admin"):
-            allowed = {
-                w.wsid for w in store.list_workspaces(
-                    org_id=user.get("org_id"))
-            }
-        else:
-            allowed = set(store.workspace_ids_for_user(user["id"]))
-        projects = [p for p in projects if p.wsid in allowed]
+    active_org = user.get("active_org_id") or user.get("org_id")
+    if user.get("is_superadmin") or user.get("is_admin"):
+        allowed = {
+            w.wsid for w in store.list_workspaces(org_id=active_org)
+        }
+        direct_ids = set()
+    else:
+        allowed = set(store.workspace_ids_for_user(user["id"]))
+        direct_ids = {
+            project.prid for project in projects
+            if store.get_project_role(project.prid, user["id"])
+        }
+    projects = [
+        p for p in projects
+        if (p.wsid in allowed or p.prid in direct_ids)
+        and store.get_workspace(p.wsid)
+        and store.get_workspace(p.wsid).org_id == active_org
+    ]
 
     summaries = []
     for project in projects:
@@ -2169,6 +2263,48 @@ def delete_project(prid: str):
     if not store.delete_project(prid):
         raise HTTPException(
             status_code=404, detail=f"project not found: {prid}")
+    return None
+
+
+@app.get("/projects/{prid}/members")
+def list_project_members(prid: str, request: Request):
+    _require_project(request, prid, "viewer")
+    return store.list_project_members(prid)
+
+
+@app.post("/projects/{prid}/members", status_code=201)
+def add_project_member(prid: str, data: ProjectMemberIn, request: Request):
+    _require_project_admin(request, prid)
+    if data.role not in {"viewer", "editor"}:
+        raise HTTPException(status_code=400, detail="invalid project role")
+    project = _project_or_404(prid)
+    workspace = store.get_workspace(project.wsid)
+    target = store.get_user(data.user_id)
+    if (target is None or workspace is None
+            or target.get("org_id") != workspace.org_id):
+        raise HTTPException(status_code=404, detail="user not found")
+    store.add_project_member(prid, data.user_id, data.role)
+    return next(
+        item for item in store.list_project_members(prid)
+        if item["id"] == data.user_id)
+
+
+@app.patch("/projects/{prid}/members/{user_id}")
+def update_project_member(prid: str, user_id: str,
+                          data: ProjectMemberUpdateIn, request: Request):
+    _require_project_admin(request, prid)
+    if data.role not in {"viewer", "editor"}:
+        raise HTTPException(status_code=400, detail="invalid project role")
+    if not store.update_project_member(prid, user_id, data.role):
+        raise HTTPException(status_code=404, detail="project member not found")
+    return {"ok": True}
+
+
+@app.delete("/projects/{prid}/members/{user_id}", status_code=204)
+def remove_project_member(prid: str, user_id: str, request: Request):
+    _require_project_admin(request, prid)
+    if not store.remove_project_member(prid, user_id):
+        raise HTTPException(status_code=404, detail="project member not found")
     return None
 
 

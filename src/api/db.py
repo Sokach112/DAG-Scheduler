@@ -159,6 +159,23 @@ class OrganizationModel(Base):
         DateTime, nullable=False, default=_utcnow)
 
 
+class OrganizationMemberModel(Base):
+    __tablename__ = "organization_members"
+    __table_args__ = (UniqueConstraint("org_id", "user_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String, ForeignKey("organizations.org_id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    role: Mapped[str] = mapped_column(
+        String, nullable=False, default="member", server_default="member")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utcnow)
+
+
 class UserModel(Base):
     __tablename__ = "users"
 
@@ -198,6 +215,9 @@ class UserSessionModel(Base):
     user_id: Mapped[str] = mapped_column(
         String, ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False, index=True)
+    active_org_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("organizations.org_id", ondelete="SET NULL"),
+        nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=_utcnow)
     expires_at: Mapped[datetime] = mapped_column(
@@ -268,6 +288,23 @@ class WorkspaceMemberModel(Base):
         nullable=False, index=True)
     role: Mapped[str] = mapped_column(
         String, nullable=False, default="editor", server_default="editor")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utcnow)
+
+
+class ProjectMemberModel(Base):
+    __tablename__ = "project_members"
+    __table_args__ = (UniqueConstraint("prid", "user_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    prid: Mapped[str] = mapped_column(
+        String, ForeignKey("projects.prid", ondelete="CASCADE"),
+        nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    role: Mapped[str] = mapped_column(
+        String, nullable=False, default="viewer", server_default="viewer")
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=_utcnow)
 
@@ -541,6 +578,20 @@ def _add_organizations(conn: Connection) -> None:
         conn.execute(text(
             "UPDATE invitations SET org_id = :org WHERE org_id IS NULL"),
             {"org": org_id})
+    if "organization_members" in tables:
+        conn.execute(text(
+            "INSERT INTO organization_members (org_id, user_id, role, created_at) "
+            "SELECT org_id, id, 'member', :now FROM users "
+            "WHERE org_id IS NOT NULL AND NOT EXISTS ("
+            "SELECT 1 FROM organization_members m "
+            "WHERE m.org_id = users.org_id AND m.user_id = users.id)"),
+            {"now": _utcnow().isoformat(sep=" ")})
+    if "user_sessions" in tables:
+        _add_column_if_missing(conn, "user_sessions", "active_org_id", "TEXT")
+        conn.execute(text(
+            "UPDATE user_sessions SET active_org_id = ("
+            "SELECT org_id FROM users WHERE users.id = user_sessions.user_id) "
+            "WHERE active_org_id IS NULL"))
 
 
 def _add_user_email_column(conn: Connection) -> None:

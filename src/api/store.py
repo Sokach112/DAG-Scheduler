@@ -29,9 +29,9 @@ from dag_scheduler.serializer import (
 from sqlalchemy import update
 
 from .db import (
-    InvitationModel, MfaChallengeModel, OrganizationModel, PasswordResetModel,
-    ProjectModel, ProjectRevisionModel, SessionLocal, UserModel,
-    UserSessionModel,
+    InvitationModel, MfaChallengeModel, OrganizationMemberModel,
+    OrganizationModel, PasswordResetModel, ProjectMemberModel, ProjectModel,
+    ProjectRevisionModel, SessionLocal, UserModel, UserSessionModel,
     WorkspaceMemberModel, WorkspaceModel,
 )
 
@@ -639,6 +639,8 @@ def create_user(username: str, display_name: str, password_hash: str,
         session.add(row)
         session.commit()
         session.refresh(row)
+        if target_org:
+            add_org_member(target_org, row.id, "member")
         return _user_dict(row)
 
 
@@ -690,14 +692,26 @@ def set_user_password(user_id: str, password_hash: str) -> bool:
 
 
 def create_session(user_id: str, token_hash: str,
-                   expires_at: datetime) -> None:
+                   expires_at: datetime,
+                   active_org_id: Optional[str] = None) -> None:
     with SessionLocal() as session:
         session.add(UserSessionModel(
             id=token_hash,
             user_id=user_id,
+            active_org_id=active_org_id,
             expires_at=expires_at,
         ))
         session.commit()
+
+
+def update_session_org(token_hash: str, org_id: str) -> bool:
+    with SessionLocal() as session:
+        row = session.get(UserSessionModel, token_hash)
+        if row is None:
+            return False
+        row.active_org_id = org_id
+        session.commit()
+        return True
 
 
 def get_user_by_session(token_hash: str) -> Optional[Dict]:
@@ -714,7 +728,9 @@ def get_user_by_session(token_hash: str) -> Optional[Dict]:
             return None
         row.last_seen_at = now
         session.commit()
-        return _user_dict(user)
+        result = _user_dict(user)
+        result["active_org_id"] = row.active_org_id or user.org_id
+        return result
 
 
 def delete_session(token_hash: str) -> None:
@@ -1013,3 +1029,94 @@ def consume_mfa_challenge(token_hash: str) -> Optional[Dict]:
         row.used_at = now
         session.commit()
         return _user_dict(user)
+
+
+# ---------- organization and project memberships ----------
+
+def add_org_member(org_id: str, user_id: str, role: str = "member") -> None:
+    with SessionLocal() as session:
+        row = session.query(OrganizationMemberModel).filter_by(
+            org_id=org_id, user_id=user_id).first()
+        if row is None:
+            session.add(OrganizationMemberModel(
+                org_id=org_id, user_id=user_id, role=role))
+        else:
+            row.role = role
+        session.commit()
+
+
+def get_org_member(org_id: str, user_id: str) -> Optional[str]:
+    with SessionLocal() as session:
+        row = session.query(OrganizationMemberModel).filter_by(
+            org_id=org_id, user_id=user_id).first()
+        return row.role if row else None
+
+
+def org_ids_for_user(user_id: str) -> List[str]:
+    with SessionLocal() as session:
+        rows = session.query(OrganizationMemberModel.org_id).filter_by(
+            user_id=user_id).all()
+        return [row[0] for row in rows]
+
+
+def list_org_members(org_id: str) -> List[Dict]:
+    with SessionLocal() as session:
+        rows = session.query(OrganizationMemberModel, UserModel).join(
+            UserModel, UserModel.id == OrganizationMemberModel.user_id
+        ).filter(OrganizationMemberModel.org_id == org_id).all()
+        return [
+            {**_user_dict(user), "org_role": member.role}
+            for member, user in rows
+        ]
+
+
+def add_project_member(prid: str, user_id: str, role: str) -> None:
+    with SessionLocal() as session:
+        row = session.query(ProjectMemberModel).filter_by(
+            prid=prid, user_id=user_id).first()
+        if row is None:
+            session.add(ProjectMemberModel(
+                prid=prid, user_id=user_id, role=role))
+        else:
+            row.role = role
+        session.commit()
+
+
+def get_project_role(prid: str, user_id: str) -> Optional[str]:
+    with SessionLocal() as session:
+        row = session.query(ProjectMemberModel).filter_by(
+            prid=prid, user_id=user_id).first()
+        return row.role if row else None
+
+
+def list_project_members(prid: str) -> List[Dict]:
+    with SessionLocal() as session:
+        rows = session.query(ProjectMemberModel, UserModel).join(
+            UserModel, UserModel.id == ProjectMemberModel.user_id
+        ).filter(ProjectMemberModel.prid == prid).all()
+        return [
+            {**_user_dict(user), "project_role": member.role}
+            for member, user in rows
+        ]
+
+
+def update_project_member(prid: str, user_id: str, role: str) -> bool:
+    with SessionLocal() as session:
+        row = session.query(ProjectMemberModel).filter_by(
+            prid=prid, user_id=user_id).first()
+        if row is None:
+            return False
+        row.role = role
+        session.commit()
+        return True
+
+
+def remove_project_member(prid: str, user_id: str) -> bool:
+    with SessionLocal() as session:
+        row = session.query(ProjectMemberModel).filter_by(
+            prid=prid, user_id=user_id).first()
+        if row is None:
+            return False
+        session.delete(row)
+        session.commit()
+        return True
