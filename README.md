@@ -601,6 +601,44 @@ deployment, use a custom domain (for example `app.example.com` and
 `api.example.com`) or proxy the API under the frontend origin so cookies are
 same-site.
 
+### Create an admin without Render Shell
+
+Render's free tier has no shell, but the External Database URL can be used from
+your Mac. Install the PostgreSQL/Alembic extras first:
+
+```bash
+pip install -e ".[api,postgres]"
+```
+
+Use the **External Database URL** from the Render PostgreSQL dashboard:
+
+```bash
+export DATABASE_URL='postgres://...external-render-url...'
+python scripts/migrate_render.py
+python scripts/create_admin.py \
+  --username admin \
+  --email admin@example.com \
+  --display-name Administrator
+```
+
+The script prompts for a password (minimum 8 characters), creates an
+organization if needed, creates the user with `is_admin` and `is_superadmin`,
+and gives the account owner access to workspaces in that organization.
+
+Use the **username** to sign in, not the email address. To reset an existing
+account:
+
+```bash
+python scripts/create_admin.py --username admin --reset-password
+```
+
+The script only works after the database schema exists. If it reports missing
+tables, run `scripts/migrate_render.py` first against the same External URL.
+
+The Render API service must also be running and the frontend must be built with
+`VITE_API_BASE_URL` pointing at it; creating a database user alone cannot make
+the login page reachable.
+
 ### PostgreSQL and Alembic
 
 Install the optional PostgreSQL dependencies:

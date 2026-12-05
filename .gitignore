@@ -9,6 +9,7 @@ venv/
 .ruff_cache/
 .coverage
 htmlcov/
+scripts/
 
 # Node / frontend build
 node_modules/
