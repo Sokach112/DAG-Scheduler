@@ -552,7 +552,7 @@ The blueprint creates both services and configures:
 
 ```text
 https://dag-scheduler-frontend.onrender.com
-https://dag-scheduler-api.onrender.com
+https://dag-scheduler.onrender.com
 ```
 
 The frontend static service includes `VITE_API_BASE_URL` and an SPA rewrite so
@@ -567,7 +567,7 @@ DAG_BOOTSTRAP_TOKEN=<one-time setup secret>
 The API service is expected at:
 
 ```text
-https://dag-scheduler-api.onrender.com
+https://dag-scheduler.onrender.com
 ```
 
 Set `DAG_BOOTSTRAP_TOKEN` before the first deploy. Without it, the public
@@ -578,7 +578,7 @@ Set the optional SMTP and OIDC variables if those features are used.
 The frontend build-time variable is:
 
 ```text
-VITE_API_BASE_URL=https://dag-scheduler-api.onrender.com
+VITE_API_BASE_URL=https://dag-scheduler.onrender.com
 ```
 
 If the frontend service already exists outside this blueprint, set that variable

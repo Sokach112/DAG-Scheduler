@@ -34,7 +34,7 @@ src/api/scheduler.db
 *.crt
 
 # Browser/test artifacts
-.tmp-chrome/
+.tmp-chrome*/
 
 # Logs and OS/editor files
 *.log

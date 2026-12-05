@@ -6,7 +6,7 @@ databases:
 
 services:
   - type: web
-    name: dag-scheduler-api
+    name: dag-scheduler
     runtime: docker
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
@@ -62,7 +62,7 @@ services:
     staticPublishPath: frontend/dist
     envVars:
       - key: VITE_API_BASE_URL
-        value: https://dag-scheduler-api.onrender.com
+        value: https://dag-scheduler.onrender.com
     routes:
       # SPA routes such as /login must serve index.html.
       - type: rewrite
