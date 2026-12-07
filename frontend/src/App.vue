@@ -211,6 +211,8 @@
         :workspaces="workspaces"
         @open="selectWorkspace"
         @new-workspace="openNewWorkspace"
+        @edit-workspace="openEditWorkspace"
+        @delete-workspace="deleteWorkspace"
         @import-workspace="importWorkspaceFile"
       />
     </div>

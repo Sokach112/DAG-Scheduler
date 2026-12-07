@@ -32,20 +32,43 @@
       </div>
 
       <div v-else class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        <button
+        <div
           v-for="workspace in workspaces"
           :key="workspace.wsid"
+          role="button"
+          tabindex="0"
           @click="$emit('open', workspace.wsid)"
-          class="group text-left bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:border-blue-300 hover:shadow-md transition-all"
+          @keydown.enter="$emit('open', workspace.wsid)"
+          class="group text-left bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:border-blue-300 hover:shadow-md transition-all cursor-pointer"
         >
           <div class="flex items-start justify-between mb-4">
             <div class="w-10 h-10 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
               <FolderKanban class="w-5 h-5" />
             </div>
-            <span class="text-[11px] text-gray-500 bg-gray-100 px-2 py-1 rounded-full">
-              {{ workspace.project_count || 0 }}
-              {{ (workspace.project_count || 0) === 1 ? 'project' : 'projects' }}
-            </span>
+            <div class="flex items-center gap-1">
+              <span class="text-[11px] text-gray-500 bg-gray-100 px-2 py-1 rounded-full">
+                {{ workspace.project_count || 0 }}
+                {{ (workspace.project_count || 0) === 1 ? 'project' : 'projects' }}
+              </span>
+              <template v-if="workspace.role === 'owner'">
+                <button
+                  @click.stop="$emit('edit-workspace', workspace)"
+                  class="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-colors"
+                  title="Edit workspace"
+                  aria-label="Edit workspace"
+                >
+                  <Pencil class="w-3.5 h-3.5" />
+                </button>
+                <button
+                  @click.stop="$emit('delete-workspace', workspace)"
+                  class="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
+                  title="Delete workspace"
+                  aria-label="Delete workspace"
+                >
+                  <Trash2 class="w-3.5 h-3.5" />
+                </button>
+              </template>
+            </div>
           </div>
 
           <h2 class="font-semibold text-gray-800 truncate">{{ workspace.name }}</h2>
@@ -57,7 +80,7 @@
             Open workspace
             <ArrowRight class="w-3.5 h-3.5" />
           </div>
-        </button>
+        </div>
       </div>
     </div>
   </div>
@@ -65,13 +88,13 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ArrowRight, FolderKanban, FolderOpen, Plus, Upload } from 'lucide-vue-next'
+import { ArrowRight, FolderKanban, FolderOpen, Pencil, Plus, Trash2, Upload } from 'lucide-vue-next'
 
 defineProps<{
   workspaces: any[]
 }>()
 
-const emit = defineEmits(['open', 'new-workspace', 'import-workspace'])
+const emit = defineEmits(['open', 'new-workspace', 'edit-workspace', 'delete-workspace', 'import-workspace'])
 const fileInput = ref<HTMLInputElement | null>(null)
 
 const onFile = (event: Event) => {
