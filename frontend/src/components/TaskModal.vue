@@ -20,6 +20,17 @@
           <textarea v-model="form.details" rows="2" class="w-full px-3 py-2 border border-gray-300 rounded-md sm:text-sm focus:ring-blue-500" placeholder="Add extra notes..."></textarea>
         </div>
 
+        <!-- Category -->
+        <div v-if="categories && categories.length">
+          <label class="block text-xs font-medium text-gray-700 mb-1">Category</label>
+          <select v-model="form.category_id" class="w-full px-3 py-2 border border-gray-300 rounded-md sm:text-sm bg-white">
+            <option :value="''">Uncategorized</option>
+            <option v-for="category in categories" :key="category.id" :value="category.id">
+              {{ category.name }}
+            </option>
+          </select>
+        </div>
+
         <!-- Duration -->
         <div>
           <label class="block text-xs font-medium text-gray-700 mb-1">Duration</label>
@@ -150,7 +161,9 @@ const props = defineProps<{
   workerCount?: number
   projectTimezone?: ProjectTimezone
   projectOrigin?: string
-  projectDdl?: string 
+  projectDdl?: string
+  categories?: any[]
+  initialCategoryId?: string
 }>()
 
 const emit = defineEmits(['close', 'save', 'delete'])
@@ -159,7 +172,7 @@ const form = ref<any>({
   eid: '', description: '', details: '', 
   duration: 1439, durationDays: 0, durationHours: 23, durationMins: 59, // 默认 23h 59m
   priority: 1, startStr: '', deadlineStr: '', dependencies: [],
-  capable_workers: [], capable_workers_generic: []
+  capable_workers: [], capable_workers_generic: [], category_id: ''
 })
 const formErrors = ref<Record<string, string>>({})
 
@@ -238,7 +251,8 @@ const resetForm = (task: any) => {
     deadlineStr: defEnd,
     dependencies: [],
     capable_workers: [],
-    capable_workers_generic: []
+    capable_workers_generic: [],
+    category_id: props.initialCategoryId || ''
   }
   splitDuration(defMins)
 }
@@ -327,6 +341,7 @@ const submitForm = () => {
     capable_workers: (form.value.capable_workers || [])
       .filter((wid: string) => validWorkerIds.has(wid)),
     capable_workers_generic: [...(form.value.capable_workers_generic || [])],
+    category_id: form.value.category_id || null,
     start: isoFromWallTime(form.value.startStr, submitTimezone)
       || form.value.startStr,
     deadline: isoFromWallTime(

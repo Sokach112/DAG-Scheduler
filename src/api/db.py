@@ -353,6 +353,8 @@ class ProjectModel(Base):
         Text, nullable=False, default="[]", server_default="[]")
     holiday_ranges_json: Mapped[str] = mapped_column(
         Text, nullable=False, default="[]", server_default="[]")
+    categories_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]", server_default="[]")
     default_holidays: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0")
     timezone_mode: Mapped[str] = mapped_column(
@@ -650,6 +652,17 @@ def _migrate_team_mode(conn: Connection) -> None:
         "WHERE worker_mode = 'custom'"))
 
 
+def _add_categories_column(conn: Connection) -> None:
+    inspector = inspect(conn)
+    if "projects" not in inspector.get_table_names():
+        return
+    columns = {c["name"] for c in inspector.get_columns("projects")}
+    if "categories_json" not in columns:
+        conn.execute(text(
+            "ALTER TABLE projects ADD COLUMN categories_json TEXT "
+            "NOT NULL DEFAULT '[]'"))
+
+
 def _add_enforcement_columns(conn: Connection) -> None:
     """Attach capability/deadline enforcement settings to projects."""
     inspector = inspect(conn)
@@ -724,6 +737,7 @@ def init_db() -> None:
         _add_user_email_column(conn)
         _add_user_mfa_columns(conn)
         _add_organizations(conn)
+        _add_categories_column(conn)
 
 
 if os.environ.get("DAG_SKIP_INIT_DB", "").lower() not in {"1", "true", "yes"}:

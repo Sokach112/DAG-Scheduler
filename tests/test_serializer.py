@@ -203,3 +203,14 @@ def test_generic_capable_workers_roundtrip():
     assert restored.index["A"].capable_workers_generic == [0, 2]
     assert plan_to_dict(plan)["events"][0]["capable_workers_generic"] == [
         0, 2]
+
+
+def test_category_id_roundtrip():
+    from dag_scheduler.serializer import events_to_dict, plan_from_dict
+    event = Event(
+        "T1", "Kitchen tiles", 60, 1, ORIGIN, dt(60))
+    event.category_id = "kitchen"
+    data = {"version": 1, "origin": ORIGIN.isoformat(),
+            "events": events_to_dict([event])}
+    loaded = plan_from_dict(data)
+    assert loaded.events[0].category_id == "kitchen"

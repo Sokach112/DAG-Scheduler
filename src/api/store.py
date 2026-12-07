@@ -222,6 +222,19 @@ def _holiday_ranges_json(project: Project) -> str:
         list(project.holiday_ranges or []), ensure_ascii=False)
 
 
+def _categories_json(project: Project) -> str:
+    return json.dumps(
+        list(project.categories or []), ensure_ascii=False)
+
+
+def _json_list(value: Optional[str]) -> List[Any]:
+    try:
+        data = json.loads(value or "[]")
+    except Exception:
+        return []
+    return data if isinstance(data, list) else []
+
+
 def _to_datetime(value: str | datetime | None) -> Optional[datetime]:
     """Accept ISO strings (current schema) and datetimes (old schema)."""
     if value is None:
@@ -291,6 +304,7 @@ def _row_to_project(row: ProjectModel) -> Project:
         timezone_mode=row.timezone_mode or "iana",
         timezone=row.timezone or "Asia/Shanghai",
         utc_offset_minutes=row.utc_offset_minutes,
+        categories=_json_list(row.categories_json),
         version=row.version or 1,
     )
 
@@ -323,6 +337,7 @@ def create_project(project: Project) -> Project:
             skip_weekends=project.skip_weekends,
             holidays_json=_holidays_json(project),
             holiday_ranges_json=_holiday_ranges_json(project),
+            categories_json=_categories_json(project),
             default_holidays=project.default_holidays,
             timezone_mode=project.timezone_mode,
             timezone=project.timezone,
@@ -381,6 +396,7 @@ def update_project(project: Project, expected_version: int
                 skip_weekends=project.skip_weekends,
                 holidays_json=_holidays_json(project),
                 holiday_ranges_json=_holiday_ranges_json(project),
+                categories_json=_categories_json(project),
                 default_holidays=project.default_holidays,
                 timezone_mode=project.timezone_mode,
                 timezone=project.timezone,
@@ -436,6 +452,7 @@ def _project_snapshot(project: Project) -> Dict:
         "skip_weekends": project.skip_weekends,
         "holidays": list(project.holidays or []),
         "holiday_ranges": list(project.holiday_ranges or []),
+        "categories": list(project.categories or []),
         "default_holidays": project.default_holidays,
         "version": project.version,
     }
@@ -584,6 +601,7 @@ def project_from_snapshot(snapshot: Dict, prid: str) -> Project:
         skip_weekends=bool(snapshot.get("skip_weekends")),
         holidays=list(snapshot.get("holidays") or []),
         holiday_ranges=list(snapshot.get("holiday_ranges") or []),
+        categories=list(snapshot.get("categories") or []),
         default_holidays=bool(snapshot.get("default_holidays")),
         version=int(snapshot.get("version") or 1),
     )

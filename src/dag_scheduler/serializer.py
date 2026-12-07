@@ -46,6 +46,7 @@ def events_to_dict(events: List[Event]) -> List[Dict[str, Any]]:
             "capable_workers": list(e.capable_workers or []),
             "capable_workers_generic": list(
                 e.capable_workers_generic or []),
+            "category_id": e.category_id,
         }
         for e in events
     ]
@@ -102,6 +103,7 @@ def plan_from_dict(data: Dict[str, Any], skip_weekends: bool = False,
                 capable_workers=item.get("capable_workers", []),
                 capable_workers_generic=item.get(
                     "capable_workers_generic", []),
+                category_id=item.get("category_id"),
             )
             index[eid] = e
         except KeyError as exc:

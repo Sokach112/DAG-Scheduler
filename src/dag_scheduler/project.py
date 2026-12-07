@@ -65,6 +65,7 @@ class Project:
             a fixed UTC offset.
         timezone: IANA zone name used in ``iana`` mode.
         utc_offset_minutes: Offset from UTC used in ``fixed`` mode.
+        categories: Optional UI/grouping categories. Scheduling ignores them.
         version: Optimistic concurrency version. Incremented on each update.
     """
 
@@ -92,6 +93,7 @@ class Project:
     timezone_mode: str = "iana"
     timezone: str = "Asia/Shanghai"
     utc_offset_minutes: Optional[int] = None
+    categories: Optional[List[Dict[str, str]]] = None
     version: int = 1
 
     def resolved_origin(self) -> datetime.datetime:

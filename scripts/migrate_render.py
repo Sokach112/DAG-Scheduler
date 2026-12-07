@@ -28,6 +28,7 @@ REQUIRED_COLUMNS = {
 
 CURRENT_TABLES = {"organizations", "organization_members", "project_members"}
 OLD_BASELINE = "00d210b7f8f7"
+MEMBERSHIP_REVISION = "b7e4a1c2d3f4"
 
 
 def main() -> int:
@@ -59,18 +60,26 @@ def main() -> int:
                     "or run a custom migration.")
                 return 1
 
+        user_session_columns = {
+            c["name"] for c in inspector.get_columns("user_sessions")}
+        project_columns = {
+            c["name"] for c in inspector.get_columns("projects")}
         has_membership_schema = (
-            CURRENT_TABLES <= tables
-            and "active_org_id" in {
-                c["name"] for c in inspector.get_columns("user_sessions")})
-        if has_membership_schema:
+            CURRENT_TABLES <= tables and "active_org_id" in user_session_columns)
+        has_category_schema = "categories_json" in project_columns
+        if has_membership_schema and has_category_schema:
             print("Existing current schema has no alembic_version; stamping head.")
             command.stamp(config, "head")
+        elif has_membership_schema:
+            print(
+                "Existing membership schema lacks categories; stamping the "
+                "membership revision and applying the category delta.")
+            command.stamp(config, MEMBERSHIP_REVISION)
         else:
             # The failed older deployment created the pre-membership schema.
             print(
                 "Existing older schema has no alembic_version; stamping "
-                "the pre-membership baseline and applying the delta.")
+                "the pre-membership baseline and applying the deltas.")
             command.stamp(config, OLD_BASELINE)
 
     command.upgrade(config, "head")

@@ -1245,3 +1245,62 @@ def test_import_rejects_invalid_files(client):
         "/projects/import",
         content=b"{not json",
     ).status_code == 400
+
+
+def test_project_task_categories_persist_and_validate(client):
+    workspace = client.post(
+        "/workspaces", json={"name": "Renovation"}).json()
+    created = client.post("/projects", json={
+        "wsid": workspace["wsid"],
+        "title": "Apartment",
+        "categories": [
+            {"id": "floors", "name": "Flooring"},
+            {"id": "furniture", "name": "Furniture"},
+        ],
+        "events": [
+            {
+                "eid": "T1", "description": "Kitchen tiles", "duration": 60,
+                "priority": 1, "start": "2026-01-01T09:00:00+08:00",
+                "deadline": "2026-01-01T10:00:00+08:00",
+                "dependencies": [], "category_id": "floors",
+            },
+            {
+                "eid": "T2", "description": "Bedroom chair", "duration": 60,
+                "priority": 1, "start": "2026-01-01T09:00:00+08:00",
+                "deadline": "2026-01-01T10:00:00+08:00",
+                "dependencies": [], "category_id": "furniture",
+            },
+        ],
+    })
+    assert created.status_code == 201, created.text
+    project = created.json()
+    assert project["categories"] == [
+        {"id": "floors", "name": "Flooring"},
+        {"id": "furniture", "name": "Furniture"},
+    ]
+    assert {event["eid"]: event["category_id"] for event in project["events"]} == {
+        "T1": "floors", "T2": "furniture"}
+
+    # Categories do not affect scheduling: both tasks are parallel.
+    assert project["report"]["makespan"] == 60
+
+    renamed = client.put(f"/projects/{project['prid']}", json={
+        "version": project["version"],
+        "categories": [
+            {"id": "floors", "name": "Floor works"},
+            {"id": "furniture", "name": "Furniture works"},
+        ],
+    })
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["categories"][0]["name"] == "Floor works"
+
+    invalid = client.put(f"/projects/{project['prid']}", json={
+        "version": renamed.json()["version"],
+        "events": [{
+            "eid": "T3", "description": "Bad category", "duration": 30,
+            "priority": 1, "start": "2026-01-01T09:00:00+08:00",
+            "deadline": "2026-01-01T09:30:00+08:00",
+            "dependencies": [], "category_id": "missing",
+        }],
+    })
+    assert invalid.status_code == 400

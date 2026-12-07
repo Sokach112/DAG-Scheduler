@@ -79,6 +79,11 @@ and task timelines.
 - Optional default workspace for projects created without a `wsid`.
 - Project-level named team roster with stable worker IDs; renaming a worker
   preserves existing task capabilities.
+- **Task categories**: projects can group tasks into named categories. Tasks
+  carry an optional `category_id`; categories can be renamed/deleted, tasks can
+  be dragged between them, and uncategorized tasks remain supported. Categories
+  are an interaction/grouping layer only; the scheduler still receives every
+  task and the DAG is unchanged.
 
 ### Scheduling engine
 

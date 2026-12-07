@@ -29,6 +29,7 @@ const PROJECT_FIELDS: Array<[string, string]> = [
   ['skip_weekends', 'Skip weekends'],
   ['holidays', 'Holiday dates'],
   ['holiday_ranges', 'Holiday periods'],
+  ['categories', 'Categories'],
   ['default_holidays', 'Default holidays']
 ]
 
@@ -55,7 +56,8 @@ const TASK_FIELDS: Array<[string, string]> = [
   ['deadline', 'Deadline'],
   ['dependencies', 'Dependencies'],
   ['capable_workers', 'Capable workers'],
-  ['capable_workers_generic', 'Generic capable workers']
+  ['capable_workers_generic', 'Generic capable workers'],
+  ['category_id', 'Category']
 ]
 
 const taskMap = (tasks: any[] | undefined) => {

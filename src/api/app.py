@@ -157,6 +157,12 @@ class EventIn(BaseModel):
     dependencies: List[str] = Field(default_factory=list)
     capable_workers: List[str] = Field(default_factory=list)
     capable_workers_generic: List[int] = Field(default_factory=list)
+    category_id: Optional[str] = None
+
+
+class CategoryIn(BaseModel):
+    id: Optional[str] = None
+    name: str
 
 
 class PlanIn(BaseModel):
@@ -314,6 +320,7 @@ class ProjectCreateIn(BaseModel):
     holidays: List[str] = Field(default_factory=list)
     holiday_ranges: List[HolidayRangeIn] = Field(default_factory=list)
     default_holidays: bool = False
+    categories: List[CategoryIn] = Field(default_factory=list)
     events: List[EventIn] = Field(default_factory=list)
 
 
@@ -351,6 +358,7 @@ class ProjectUpdateIn(BaseModel):
     holidays: Optional[List[str]] = None
     holiday_ranges: Optional[List[HolidayRangeIn]] = None
     default_holidays: Optional[bool] = None
+    categories: Optional[List[CategoryIn]] = None
     events: Optional[List[EventIn]] = None
 
 
@@ -649,6 +657,7 @@ def _project_payload(project: Project) -> Dict[str, Any]:
         "skip_weekends": project.skip_weekends,
         "holidays": list(project.holidays or []),
         "holiday_ranges": list(project.holiday_ranges or []),
+        "categories": list(project.categories or []),
         "default_holidays": project.default_holidays,
         "holiday_coverage": holiday_coverage(),
         "version": project.version,
@@ -1957,6 +1966,41 @@ async def import_project(request: Request, wsid: Optional[str] = None,
     return _project_payload(persisted)
 
 
+def _normalize_categories(categories: List[CategoryIn]) -> List[Dict[str, str]]:
+    normalized: List[Dict[str, str]] = []
+    ids = set()
+    names = set()
+    for category in categories:
+        name = (category.name or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="category name is required")
+        if len(name) > 80:
+            raise HTTPException(status_code=400, detail="category name is too long")
+        key = name.casefold()
+        if key in names:
+            raise HTTPException(
+                status_code=400, detail=f"duplicate category name: {name}")
+        category_id = (category.id or "").strip() or uuid4().hex[:8]
+        if category_id in ids:
+            raise HTTPException(
+                status_code=400, detail=f"duplicate category id: {category_id}")
+        ids.add(category_id)
+        names.add(key)
+        normalized.append({"id": category_id, "name": name})
+    return normalized
+
+
+def _validate_event_categories(
+        categories: List[Dict[str, str]], events: List) -> None:
+    valid_ids = {category["id"] for category in categories}
+    for event in events:
+        if event.category_id and event.category_id not in valid_ids:
+            raise HTTPException(
+                status_code=400,
+                detail=(f"event {event.eid} references unknown category "
+                        f"{event.category_id}"))
+
+
 def _build_project_from_in(data: ProjectCreateIn,
                            wsid: Optional[str] = None) -> Project:
     events = data.events or []
@@ -1967,10 +2011,12 @@ def _build_project_from_in(data: ProjectCreateIn,
         timezone_mode, timezone_name, utc_offset_minutes)
     holidays = _normalize_holidays(data.holidays)
     holiday_ranges = _normalize_holiday_ranges(data.holiday_ranges)
+    categories = _normalize_categories(data.categories)
     plan = _build_plan(
         events, origin, data.skip_weekends, holidays,
         holiday_ranges, data.default_holidays, tzinfo=project_tz)
     _cpm_and_report(plan)
+    _validate_event_categories(categories, plan.events)
     ddl = _parse_project_ddl(data.ddl, plan.origin)
     _validate_enforcement(
         data.capability_mode, data.deadline_mode, ddl)
@@ -2007,6 +2053,7 @@ def _build_project_from_in(data: ProjectCreateIn,
         skip_weekends=data.skip_weekends,
         holidays=holidays,
         holiday_ranges=holiday_ranges,
+        categories=categories,
         default_holidays=data.default_holidays,
     )
 
@@ -2126,6 +2173,10 @@ def update_project(prid: str, data: ProjectUpdateIn, request: Request):
         data.default_holidays
         if data.default_holidays is not None
         else existing.default_holidays)
+    categories = (
+        _normalize_categories(data.categories)
+        if data.categories is not None
+        else list(existing.categories or []))
 
     timezone_mode, timezone_name, utc_offset_minutes = _normalize_timezone(
         data.timezone_mode
@@ -2175,6 +2226,8 @@ def update_project(prid: str, data: ProjectUpdateIn, request: Request):
                 timezone=project_tz)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    _validate_event_categories(categories, project_events)
 
     if "ddl" in fields:
         ddl = _parse_project_ddl(fields["ddl"], plan.origin)
@@ -2248,6 +2301,7 @@ def update_project(prid: str, data: ProjectUpdateIn, request: Request):
         skip_weekends=skip_weekends,
         holidays=holidays,
         holiday_ranges=holiday_ranges,
+        categories=categories,
         default_holidays=default_holidays,
     )
     persisted = store.update_project(project, data.version)

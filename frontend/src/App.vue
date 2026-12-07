@@ -141,9 +141,14 @@
         <div class="flex flex-1 overflow-hidden">
           <TaskSidebar
             :tasks="tasks"
+            :categories="categories"
             @update:tasks="handleTasksUpdate"
             @edit="openEditModal"
             @open-new="openNewModal"
+            @new-category="openNewCategory"
+            @edit-category="openEditCategory"
+            @delete-category="deleteCategory"
+            @move-task="moveTaskCategory"
           />
 
           <section class="flex-1 flex flex-col bg-white overflow-hidden relative">
@@ -243,9 +248,19 @@
       :projectTimezone="projectTimezoneInfo"
       :projectOrigin="projectOrigin"
       :projectDdl="projectDdl"
+      :categories="categories"
+      :initialCategoryId="newTaskCategoryId || undefined"
       @close="isModalOpen = false"
       @save="saveTask"
       @delete="deleteTask"
+    />
+
+    <CategoryModal
+      :isOpen="isCategoryModalOpen"
+      :category="editingCategory"
+      @close="isCategoryModalOpen = false"
+      @save="saveCategory"
+      @delete="deleteCategory"
     />
 
     <ProjectModal
@@ -324,6 +339,7 @@ import SecurityModal from './components/SecurityModal.vue'
 import ProjectMembersModal from './components/ProjectMembersModal.vue'
 import TaskSidebar from './components/TaskSidebar.vue'
 import TaskModal from './components/TaskModal.vue'
+import CategoryModal from './components/CategoryModal.vue'
 import ProjectModal from './components/ProjectModal.vue'
 import TeamModal from './components/TeamModal.vue'
 import MergeConflictModal from './components/MergeConflictModal.vue'
@@ -425,6 +441,10 @@ const isTeamModalOpen = ref(false)
 const isHistoryModalOpen = ref(false)
 const isAdminUsersOpen = ref(false)
 const isProjectMembersOpen = ref(false)
+const isCategoryModalOpen = ref(false)
+const editingCategory = ref<any>(null)
+const newTaskCategoryId = ref<string | null>(null)
+const categories = computed(() => currentProject.value?.categories || [])
 const isSecurityOpen = ref(false)
 const projectRevisions = ref<any[]>([])
 const historyLoading = ref(false)
@@ -1597,6 +1617,7 @@ const projectSnapshotPayload = (snapshot: any, version: number) => ({
   skip_weekends: Boolean(snapshot.skip_weekends),
   holidays: snapshot.holidays || [],
   holiday_ranges: snapshot.holiday_ranges || [],
+  categories: snapshot.categories || [],
   default_holidays: Boolean(snapshot.default_holidays),
   events: snapshot.events || []
 })
@@ -1800,6 +1821,7 @@ const saveProjectToServer = async () => {
       worker_mode: workerMode.value,
       worker_count: customWorkerCount.value,
       active_worker_ids: activeWorkerIds.value,
+      categories: currentProject.value?.categories || [],
       version: currentProject.value?.version
     })
   })
@@ -2134,9 +2156,10 @@ const handleTasksUpdate = (newTasks: any[]) => {
   tasks.value = newTasks
 }
 
-const openNewModal = () => {
+const openNewModal = (categoryId: string | null = null) => {
   isEditing.value = false
   editingTask.value = null
+  newTaskCategoryId.value = categoryId
   isModalOpen.value = true
 }
 
@@ -2144,6 +2167,69 @@ const openEditModal = (task: any) => {
   isEditing.value = true
   editingTask.value = task
   isModalOpen.value = true
+}
+
+const openNewCategory = () => {
+  editingCategory.value = null
+  isCategoryModalOpen.value = true
+}
+
+const openEditCategory = (category: any) => {
+  editingCategory.value = category
+  isCategoryModalOpen.value = true
+}
+
+const persistCategories = async () => {
+  if (!currentProject.value) return
+  await saveProjectToServer()
+}
+
+const saveCategory = async (name: string) => {
+  if (!currentProject.value) return
+  const previous = [...(currentProject.value.categories || [])]
+  const next = [...previous]
+  if (editingCategory.value) {
+    const index = next.findIndex(item => item.id === editingCategory.value.id)
+    if (index >= 0) next[index] = { ...next[index], name }
+  } else {
+    let id = `cat-${Date.now().toString(36)}`
+    while (next.some(item => item.id === id)) id += 'x'
+    next.push({ id, name })
+  }
+  currentProject.value.categories = next
+  try {
+    await persistCategories()
+    isCategoryModalOpen.value = false
+    editingCategory.value = null
+  } catch (error) {
+    currentProject.value.categories = previous
+    globalError.value = errorMessage(error)
+  }
+}
+
+const deleteCategory = async (category: any) => {
+  if (!currentProject.value) return
+  if (!confirm(`Delete category "${category.name}"? Its tasks will become uncategorized.`)) return
+  const previousCategories = [...(currentProject.value.categories || [])]
+  const previousTasks = tasks.value
+  currentProject.value.categories = previousCategories
+    .filter((item: any) => item.id !== category.id)
+  tasks.value = tasks.value.map(task =>
+    task.category_id === category.id ? { ...task, category_id: null } : task)
+  try {
+    await persistCategories()
+    isCategoryModalOpen.value = false
+    editingCategory.value = null
+  } catch (error) {
+    currentProject.value.categories = previousCategories
+    tasks.value = previousTasks
+    globalError.value = errorMessage(error)
+  }
+}
+
+const moveTaskCategory = ({ eid, categoryId }: { eid: string, categoryId: string | null }) => {
+  tasks.value = tasks.value.map(task =>
+    task.eid === eid ? { ...task, category_id: categoryId } : task)
 }
 
 const saveTask = (taskData: any) => {
