@@ -560,8 +560,10 @@ https://dag-scheduler-frontend.onrender.com
 https://dag-scheduler.onrender.com
 ```
 
-The frontend static service includes `VITE_API_BASE_URL` and an SPA rewrite so
-`/login` serves `index.html` instead of returning 404.
+The frontend static service proxies `/api/*` to the API service and includes an
+SPA rewrite so `/login` serves `index.html` instead of returning 404. Because the
+browser sees the API on the frontend origin, the session cookie is same-origin:
+no third-party-cookie blocking and no browser CORS preflight.
 
 Required secret:
 
@@ -580,18 +582,26 @@ Set `DAG_BOOTSTRAP_TOKEN` before the first deploy. Without it, the public
 
 Set the optional SMTP and OIDC variables if those features are used.
 
-The frontend build-time variable is:
+The recommended Render setup is a same-origin API proxy, already configured in
+`render.yaml`:
 
 ```text
-VITE_API_BASE_URL=https://dag-scheduler.onrender.com
+/api/*  →  https://dag-scheduler.onrender.com/*
+/*      →  /index.html
 ```
 
-If the frontend service already exists outside this blueprint, set that variable
-in the Render Static Site settings and redeploy. Also add a rewrite from
-`/*` to `/index.html`; otherwise opening `/login` directly returns 404.
+Leave `VITE_API_BASE_URL` **unset** for this setup. The frontend then calls
+`/api/...` on its own origin, Render forwards it to the API, and the session
+cookie stays on the frontend origin. This avoids CORS and third-party-cookie
+blocking entirely.
 
-The frontend appends API paths and sends cookies with `credentials: include`.
-`DAG_CORS_ORIGINS` is already set to the frontend origin in `render.yaml`.
+If the frontend service already exists outside this blueprint, add both rewrite
+rules in the Render Static Site settings and redeploy. Otherwise opening
+`/login` directly returns 404 and API calls will not be proxied.
+
+Only set `VITE_API_BASE_URL` when the API is intentionally served from a
+separate origin without a proxy. `DAG_CORS_ORIGINS` is still set for direct API
+access, but the proxied frontend does not rely on CORS.
 
 **Important:** `onrender.com` is on the public suffix list, so the frontend and
 API subdomains are different sites. The API therefore uses:

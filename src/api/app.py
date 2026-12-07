@@ -50,15 +50,6 @@ if os.path.isdir("frontend"):
     app.mount("/web", StaticFiles(directory="frontend", html=True), name="web")
 
 
-# ---------- CORS (dev only; tighten for production) ----------
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=config.CORS_ORIGINS or ["http://localhost:5173"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 RATE_LIMITS = {
     "/auth/login": (config.RATE_LIMIT_LOGIN,
                     config.RATE_LIMIT_WINDOW_SECONDS),
@@ -124,6 +115,18 @@ async def session_auth_middleware(request: Request, call_next):
         )
     request.state.user = user
     return await call_next(request)
+
+
+# CORS must be added after the auth/rate middlewares so their 401/429
+# responses also receive CORS headers. Otherwise the browser reports a
+# misleading "Failed to fetch" instead of the actual status.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=config.CORS_ORIGINS or ["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # ---------- unified error format ----------

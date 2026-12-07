@@ -60,10 +60,13 @@ services:
     runtime: static
     buildCommand: cd frontend && npm ci && npm run build
     staticPublishPath: frontend/dist
-    envVars:
-      - key: VITE_API_BASE_URL
-        value: https://dag-scheduler.onrender.com
     routes:
+      # Same-origin API proxy: the browser keeps the session cookie on the
+      # frontend origin, so third-party-cookie blocking and CORS cannot break
+      # authentication. Specific rules must precede the SPA fallback.
+      - type: rewrite
+        source: /api/*
+        destination: https://dag-scheduler.onrender.com/*
       # SPA routes such as /login must serve index.html.
       - type: rewrite
         source: /*
