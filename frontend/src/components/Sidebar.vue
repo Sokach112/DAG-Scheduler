@@ -164,6 +164,13 @@
           </select>
         </div>
         <button
+          @click="$emit('profile')"
+          class="p-1.5 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50"
+          title="Edit profile"
+        >
+          <UserRound class="w-4 h-4" />
+        </button>
+        <button
           @click="$emit('security')"
           class="p-1.5 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50"
           title="Account security"
@@ -192,7 +199,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Activity, Edit2, FileText, Folder, LayoutDashboard, LogOut, Plus, Shield, Trash2, Users } from 'lucide-vue-next'
+import { Activity, Edit2, FileText, Folder, LayoutDashboard, LogOut, Plus, Shield, Trash2, UserRound, Users } from 'lucide-vue-next'
 
 const emit = defineEmits([
   'home',
@@ -208,6 +215,7 @@ const emit = defineEmits([
   'logout',
   'manage-users',
   'security',
+  'profile',
   'switch-org',
 ])
 

@@ -29,6 +29,8 @@ and task timelines.
 
 ### Users, authentication & roles
 
+- Self-service profile editing for display name and email; username is immutable.
+
 - Multi-tenant organizations with workspace/project isolation.
 - Existing installations migrate into a **Default organization**; the first
   setup account becomes a superadmin and is assigned ownership of existing

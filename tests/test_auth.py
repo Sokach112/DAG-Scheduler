@@ -13,12 +13,13 @@ def client():
 
 
 def make_user(admin, username, password="user-password-123",
-              is_admin=False):
+              is_admin=False, email=None):
     response = admin.post("/admin/users", json={
         "username": username,
         "display_name": username.title(),
         "password": password,
         "is_admin": is_admin,
+        "email": email,
     })
     assert response.status_code == 201, response.text
     return response.json()
@@ -415,3 +416,37 @@ def test_project_level_permissions(client):
     members = client.get(f"/projects/{project['prid']}/members").json()
     assert {item["id"] for item in members} >= {
         direct_editor["id"], workspace_viewer["id"]}
+
+
+def test_profile_display_name_and_email(client):
+    me = client.get("/auth/me").json()
+    updated = client.patch("/auth/profile", json={
+        "display_name": "Renamed Administrator",
+        "email": "admin@example.com",
+    })
+    assert updated.status_code == 200, updated.text
+    payload = updated.json()
+    assert payload["display_name"] == "Renamed Administrator"
+    assert payload["email"] == "admin@example.com"
+    assert payload["username"] == me["username"]
+    assert client.get("/auth/me").json()["email"] == "admin@example.com"
+
+    other = make_user(
+        client, "profileother", is_admin=False, email="other@example.com")
+    assert client.patch("/auth/profile", json={
+        "display_name": "Duplicate Email",
+        "email": "other@example.com",
+    }).status_code == 409
+
+    assert client.patch("/auth/profile", json={
+        "display_name": "",
+        "email": "not-an-email",
+    }).status_code == 400
+
+    cleared = client.patch("/auth/profile", json={
+        "display_name": "Administrator",
+        "email": None,
+    })
+    assert cleared.status_code == 200
+    assert cleared.json()["email"] is None
+    assert other["id"] != payload["id"]
