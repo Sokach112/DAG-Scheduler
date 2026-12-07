@@ -601,6 +601,23 @@ deployment, use a custom domain (for example `app.example.com` and
 `api.example.com`) or proxy the API under the frontend origin so cookies are
 same-site.
 
+### If login returns 500
+
+A Render service can run new code against an older database schema. Login then
+returns `500` after accepting the password because the session insert needs the
+new `user_sessions.active_org_id` column and organization membership tables.
+
+Run the migration locally against the **External Database URL**:
+
+```bash
+export DATABASE_URL='postgres://...external-render-url...'
+python scripts/migrate_render.py
+```
+
+The script applies the membership delta to the old baseline, or stamps the
+current baseline when the tables were already created by an earlier failed
+deploy. Retry login after it reaches `Database migrations are at head.`
+
 ### Create an admin without Render Shell
 
 Render's free tier has no shell, but the External Database URL can be used from
