@@ -522,23 +522,13 @@ const loadHolidayCoverage = async () => {
   }
 }
 
-const createDefaultWorkspace = async () => {
-  const res = await fetch('/api/workspaces', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'My Workspace', description: '' })
-  })
-  if (!res.ok) throw new Error(await readApiError(res))
-  return await res.json()
-}
-
 const loadWorkspaces = async () => {
   const res = await fetch('/api/workspaces')
   if (!res.ok) throw new Error(await readApiError(res))
+  // Never create a workspace implicitly. A new account can legitimately have
+  // zero workspaces; HomeView renders an explicit empty state and lets the
+  // user create one only when they choose to.
   workspaces.value = await res.json()
-  if (workspaces.value.length === 0) {
-    workspaces.value = [await createDefaultWorkspace()]
-  }
 }
 
 const refreshWorkspaceProjects = async () => {
