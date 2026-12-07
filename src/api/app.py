@@ -211,6 +211,11 @@ class ChangePasswordIn(BaseModel):
     new_password: str
 
 
+class ProfileUpdateIn(BaseModel):
+    display_name: str
+    email: Optional[str] = None
+
+
 class MfaCodeIn(BaseModel):
     code: str
 
@@ -1268,6 +1273,36 @@ def auth_logout(request: Request, response: Response):
 @app.get("/auth/me")
 def auth_me(request: Request):
     return auth.user_payload(auth.require_user(request))
+
+
+@app.patch("/auth/profile")
+def auth_update_profile(data: ProfileUpdateIn, request: Request):
+    user = auth.require_user(request)
+    display_name = (data.display_name or "").strip()
+    if not display_name:
+        raise HTTPException(status_code=400, detail="display name is required")
+    if len(display_name) > 80:
+        raise HTTPException(
+            status_code=400, detail="display name is too long")
+
+    email = (data.email or "").strip().lower() or None
+    if email is not None:
+        if (len(email) > 254 or "@" not in email
+                or email.startswith("@") or email.endswith("@")
+                or "." not in email.rsplit("@", 1)[-1]):
+            raise HTTPException(status_code=400, detail="invalid email address")
+        existing = store.get_user_by_email(email)
+        if existing is not None and existing["id"] != user["id"]:
+            raise HTTPException(
+                status_code=409, detail="email is already in use")
+
+    updated = store.update_user(
+        user["id"], display_name=display_name, email=email or "")
+    if updated is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    updated["active_org_id"] = (
+        user.get("active_org_id") or updated.get("org_id"))
+    return auth.user_payload(updated)
 
 
 @app.post("/auth/change-password")

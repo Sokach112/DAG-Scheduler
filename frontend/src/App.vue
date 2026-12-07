@@ -30,6 +30,7 @@
       @home="goHome"
       @logout="logout"
       @manage-users="isAdminUsersOpen = true"
+      @profile="isProfileOpen = true"
       @security="isSecurityOpen = true"
       @select-workspace="selectWorkspace"
       @select-project="openProject"
@@ -257,6 +258,13 @@
       @delete="deleteTask"
     />
 
+    <ProfileModal
+      :isOpen="isProfileOpen"
+      :user="authUser"
+      @close="isProfileOpen = false"
+      @saved="onProfileSaved"
+    />
+
     <CategoryModal
       :isOpen="isCategoryModalOpen"
       :category="editingCategory"
@@ -342,6 +350,7 @@ import ProjectMembersModal from './components/ProjectMembersModal.vue'
 import TaskSidebar from './components/TaskSidebar.vue'
 import TaskModal from './components/TaskModal.vue'
 import CategoryModal from './components/CategoryModal.vue'
+import ProfileModal from './components/ProfileModal.vue'
 import ProjectModal from './components/ProjectModal.vue'
 import TeamModal from './components/TeamModal.vue'
 import MergeConflictModal from './components/MergeConflictModal.vue'
@@ -443,6 +452,7 @@ const isTeamModalOpen = ref(false)
 const isHistoryModalOpen = ref(false)
 const isAdminUsersOpen = ref(false)
 const isProjectMembersOpen = ref(false)
+const isProfileOpen = ref(false)
 const isCategoryModalOpen = ref(false)
 const editingCategory = ref<any>(null)
 const newTaskCategoryId = ref<string | null>(null)
@@ -1390,6 +1400,13 @@ const handleAuthSubmit = async (payload: any) => {
   } finally {
     authLoading.value = false
   }
+}
+
+const onProfileSaved = (updated: any) => {
+  authUser.value = updated
+  isProfileOpen.value = false
+  versionNotice.value = 'Profile updated'
+  window.setTimeout(() => { versionNotice.value = '' }, 2500)
 }
 
 const logout = async () => {

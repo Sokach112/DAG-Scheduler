@@ -131,6 +131,7 @@ def user_payload(user: Dict) -> Dict:
         "id": user["id"],
         "username": user["username"],
         "display_name": user["display_name"],
+        "email": user.get("email"),
         "is_admin": bool(user["is_admin"]),
         "is_superadmin": bool(user.get("is_superadmin")),
         "org_id": user.get("org_id"),
