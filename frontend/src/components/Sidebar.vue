@@ -142,8 +142,9 @@
     </div>
 
     <div class="px-3 py-3 border-t border-gray-200">
-      <div class="flex items-center gap-2">
-        <div class="w-7 h-7 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center text-xs font-semibold shrink-0">
+      <!-- Row 1: profile -->
+      <div class="flex items-center gap-2 mb-2">
+        <div class="w-8 h-8 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center text-xs font-semibold shrink-0">
           {{ (user?.display_name || user?.username || '?').slice(0, 1).toUpperCase() }}
         </div>
         <div class="min-w-0 flex-1">
@@ -151,44 +152,54 @@
           <p class="text-[10px] text-gray-400 truncate">
             {{ user?.is_admin ? 'Administrator' : '@' + (user?.username || '') }}
           </p>
-          <select
-            v-if="organizations.length > 1"
-            :value="activeOrgId || ''"
-            @change="onOrgChange"
-            class="mt-1 w-full text-[10px] bg-white border border-gray-200 rounded px-1 py-0.5 text-gray-500"
-            title="Active organization"
-          >
-            <option v-for="org in organizations" :key="org.org_id" :value="org.org_id">
-              {{ org.name }}
-            </option>
-          </select>
         </div>
+      </div>
+
+      <select
+        v-if="organizations.length > 1"
+        :value="activeOrgId || ''"
+        @change="onOrgChange"
+        class="w-full mb-2 text-[10px] bg-white border border-gray-200 rounded px-2 py-1 text-gray-500"
+        title="Active organization"
+      >
+        <option v-for="org in organizations" :key="org.org_id" :value="org.org_id">
+          {{ org.name }}
+        </option>
+      </select>
+
+      <!-- Row 2: actions -->
+      <div class="grid grid-cols-4 gap-1">
         <button
           @click="$emit('profile')"
-          class="p-1.5 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50"
+          class="flex items-center justify-center py-1.5 rounded-md text-gray-400 hover:text-blue-600 hover:bg-blue-50"
           title="Edit profile"
+          aria-label="Edit profile"
         >
           <UserRound class="w-4 h-4" />
         </button>
         <button
           @click="$emit('security')"
-          class="p-1.5 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50"
+          class="flex items-center justify-center py-1.5 rounded-md text-gray-400 hover:text-blue-600 hover:bg-blue-50"
           title="Account security"
+          aria-label="Account security"
         >
           <Shield class="w-4 h-4" />
         </button>
         <button
           v-if="user?.is_admin"
           @click="$emit('manage-users')"
-          class="p-1.5 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50"
+          class="flex items-center justify-center py-1.5 rounded-md text-gray-400 hover:text-blue-600 hover:bg-blue-50"
           title="Manage users"
+          aria-label="Manage users"
         >
           <Users class="w-4 h-4" />
         </button>
+        <span v-else />
         <button
           @click="$emit('logout')"
-          class="p-1.5 rounded text-gray-400 hover:text-red-500 hover:bg-red-50"
+          class="flex items-center justify-center py-1.5 rounded-md text-gray-400 hover:text-red-500 hover:bg-red-50"
           title="Sign out"
+          aria-label="Sign out"
         >
           <LogOut class="w-4 h-4" />
         </button>
