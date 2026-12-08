@@ -176,7 +176,11 @@ dependencies, and timelines.
   multiline textareas).
 - **Dashboard** shortcut in the sidebar opens the global Home page with workspace cards.
 - Workspace dashboard and project editor views.
-- Custom Gantt chart with critical/overdue coloring and named worker rows.
+- Custom Gantt chart with critical/overdue coloring and mode-aware lanes:
+  - **Infinite** shows one row per task.
+  - **Single** shows one row per task for readability, even though every task
+    still runs on the same single worker.
+  - **Workers N** and **Team** show resource lanes (one row per worker).
 - Mermaid dependency graph.
 - Task editor with description, details, duration (d/h/m), start time, deadline,
   dependency checklists, and capable-worker checkboxes (inactive team members
@@ -409,8 +413,9 @@ npm run build
    add custom holiday **periods** (start/end) or enable **Use default holidays
    (China statutory, 2025–2027)**. Task durations and dependencies only advance
    through working days; official make-up workdays are honored.
-10. **Visualize** the Gantt timeline with named worker rows or the Mermaid
-    dependency graph.
+10. **Visualize** the Gantt timeline. Infinite and Single modes use one row per
+    task for clarity; Workers N and Team use one row per worker. The Mermaid
+    dependency graph remains available for DAG structure.
 11. **Move a project** by dragging its sidebar row onto another workspace, or by
     using the Workspace combobox on the dashboard/Edit Project.
 12. **Collaborate** using workspace roles and direct project memberships.
