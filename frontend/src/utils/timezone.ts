@@ -121,6 +121,21 @@ export const isoFromWallTime = (wall: string | null | undefined,
   return isoWithOffset(target - offset * 60000, offset)
 }
 
+export const todayInTimezone = (tz: ProjectTimezone) => {
+  if (tz.mode === 'fixed') {
+    const shifted = new Date(
+      Date.now() + (tz.offsetMinutes || 0) * 60000)
+    return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-`
+      + `${pad(shifted.getUTCDate())}`
+  }
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz.timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date())
+}
+
 export const timeInTimezone = (value: string | null | undefined,
                                tz: ProjectTimezone) => {
   const wall = wallTimeInTimezone(value, tz)

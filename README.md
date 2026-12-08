@@ -398,7 +398,8 @@ npm run build
    choose who is available this run; switching modes keeps both the roster and
    the active subset.
 6. **Add tasks** with durations, start times, deadlines, categories, and
-   dependencies.
+   dependencies. New tasks default to a start of `max(project start, today)` in
+   the project timezone, with the project target date as the default deadline.
    - In Team mode, the task editor shows named **Capable workers**.
    - In Workers N/Single mode, it shows `Worker 0..N-1` checkboxes.
    Leaving all unchecked means every active worker can do the task. The two

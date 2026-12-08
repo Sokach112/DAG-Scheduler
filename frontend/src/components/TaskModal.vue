@@ -146,7 +146,7 @@ import { ref, watch, computed } from 'vue'
 import { X } from 'lucide-vue-next'
 import { isSubmitEnter } from '../utils/keyboard'
 import {
-  isoFromWallTime, wallTimeInTimezone
+  isoFromWallTime, todayInTimezone, wallTimeInTimezone
 } from '../utils/timezone'
 import type { ProjectTimezone } from '../utils/timezone'
 
@@ -175,14 +175,6 @@ const form = ref<any>({
   capable_workers: [], capable_workers_generic: [], category_id: ''
 })
 const formErrors = ref<Record<string, string>>({})
-
-const getTodayString = () => {
-  const today = new Date()
-  const yyyy = today.getFullYear()
-  const mm = String(today.getMonth() + 1).padStart(2, '0')
-  const dd = String(today.getDate()).padStart(2, '0')
-  return `${yyyy}-${mm}-${dd}`
-}
 
 const splitDuration = (mins: number) => {
   if (mins < 0) mins = 0
@@ -219,27 +211,42 @@ const resetForm = (task: any) => {
     return
   }
 
+  const tz: ProjectTimezone = props.projectTimezone || {
+    mode: 'iana', timezone: 'Asia/Shanghai'
+  }
   const formatDt = (isoStr: string) => {
     if (!isoStr) return ''
-    if (props.projectTimezone) {
-      return wallTimeInTimezone(isoStr, props.projectTimezone)
-    }
-    return isoStr.substring(0, 16)
+    return wallTimeInTimezone(isoStr, tz) || isoStr.substring(0, 16)
   }
 
-  const defStart = props.projectOrigin
+  const today = todayInTimezone(tz)
+  const originWall = props.projectOrigin
     ? formatDt(props.projectOrigin)
-    : `${getTodayString()}T00:00`
+    : ''
+  let defStart = originWall || `${today}T00:00`
+  if (originWall) {
+    const originDate = originWall.slice(0, 10)
+    const originTime = originWall.slice(11, 16) || '00:00'
+    if (originDate < today) {
+      // The project already started: a new task starts today, preserving the
+      // project's wall-clock start time.
+      defStart = `${today}T${originTime}`
+    }
+  }
+
   const defEnd = props.projectDdl
     ? formatDt(props.projectDdl)
-    : `${getTodayString()}T23:59`
+    : `${defStart.slice(0, 10)}T23:59`
 
   let defMins = 1439
-  if (props.projectOrigin && props.projectDdl) {
-    defMins = Math.floor(
-      (new Date(props.projectDdl).getTime()
-        - new Date(props.projectOrigin).getTime()) / 60000)
-    if (defMins < 0) defMins = 0
+  if (defStart && defEnd) {
+    const startIso = isoFromWallTime(defStart, tz)
+    const endIso = isoFromWallTime(defEnd, tz)
+    if (startIso && endIso) {
+      defMins = Math.floor(
+        (new Date(endIso).getTime() - new Date(startIso).getTime()) / 60000)
+      if (defMins < 0) defMins = 0
+    }
   }
 
   form.value = {
